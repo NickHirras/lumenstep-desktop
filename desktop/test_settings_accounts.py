@@ -215,6 +215,22 @@ class SettingsAccountsTest(unittest.TestCase):
         stub.dispatch(stub.channel, ['accounts.toggle', ['id', 'mail', True]])
         self.assertEqual((stub.note, stub.note_for, stub.note_error), ('', 'accounts.toggle', False))
 
+    def test_model_result_distinguishes_memory_from_download_size(self):
+        variants = [dict(weightsSize=size, size=size) for size in (10**9, 5*10**9, 20*10**9)]
+        with (patch.object(settings.local_models, '_capacity', return_value=(16 << 30, 8)),
+              patch.object(settings.local_models, '_speed', return_value=0),
+              patch.object(settings.local_runtime, 'memory_speed', return_value=40),
+              patch.object(settings.local_runtime, 'graphics_memory', return_value=3 << 30)):
+            self.stub()._enrich_hf_results([dict(name='Sample', quants=variants)])
+        small, medium, large = variants
+        self.assertEqual(small['performance'], 'Fits in graphics memory')
+        self.assertIn('May be slow', medium['performance'])
+        self.assertIn('Too large for this computer', large['fitDetail'])
+        for variant in variants:
+            self.assertGreater(variant['memoryGb'], variant['size'] / 1e9)
+            self.assertIn(f"Est. memory {variant['memoryGb']:.1f} GB", variant['fitDetail'])
+            self.assertEqual('Context up to' in variant['fitDetail'], variant['fits'])
+
     def test_a_setting_of_actions_and_ai_opens_on_its_tab(self):
         tabs = settings.ACTIONS_TABS
         for key, tab in (('assistant.defaultProvider', 0), ('assistant.open', 0),
@@ -233,7 +249,7 @@ class SettingsAccountsTest(unittest.TestCase):
             self.assertEqual(settings.setting_page(key), settings.PAGES['actions'], key)
         # The page's own source lists the same tabs in the same order.
         source = (Path(settings.__file__).parent / 'LumenSettings.m').read_text()
-        self.assertIn('words(@"Assistant|Permissions|On This Device|Actions & Recall|Connections', source)
+        self.assertIn('words(@"Assistant|Permissions|Local AI|Actions|Connections', source)
         for key, tab in (('mcp.tierWrite', 1), ('assistant.models', 2), ('ambient.enabled', 3),
                          ('mcp.allowExternalCLIs', 4)):
             self.assertRegex(source, r'\{17,@"%s",[^\n]*,%d\},' % (re.escape(key), tab))

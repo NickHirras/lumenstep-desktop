@@ -822,6 +822,50 @@ def check_pairing(d):
     print('Pairing: codes from TVs, keyboards, phones and old devices, and a device that gives up')
 
 
+def check_assistant_accounts(d):
+    def install(messages):
+        return [m for m in messages if m[0] == 'assistant.install']
+
+    providers = [
+        dict(id='claude', name='Claude Code', installed=True, authState='signed_in',
+             statusLabel='Connected', summarySubtitle='Default: Opus · High'),
+        dict(id='codex', name='OpenAI Codex', installed=True, authState='signed_in',
+             statusLabel='Connected', summarySubtitle='Default: GPT-6.3-Astra · Medium'),
+        dict(id='grok', name='Grok Build', installed=True, authState='needs_login',
+             statusLabel='Sign-in needed', summarySubtitle='Installed · sign in once with your browser'),
+        dict(id='copilot', name='GitHub Copilot', installed=False, statusLabel='Not installed',
+             summarySubtitle='Not installed on this computer', installCommand='sample-installer'),
+    ]
+    assistant = dict(providers=providers, providerNames=[p['name'] for p in providers])
+    d.resize(980, 1020)
+    page = Page(d, 'actions', tab=0, assistant=assistant, inputs=dict(shortcuts=dict(
+        assistant=['Super+K'], actions=['Super+/'])))
+    names = d.names()
+    assert {'Open Assistant (Super+K)', 'Super+K', 'Super+/', 'Shift+Enter', 'Claude Code, Connected, Opus · High',
+            'Grok Build, Signed out', 'GitHub Copilot, Not installed'} <= set(names), names
+    page.shot('assistant-accounts')
+    expect(d.click('assistant.open'), 'assistant.open')
+    expect(d.click('assistant.login.grok'), 'assistant.login', 'grok')
+    expect(d.click('assistant.login.claude'), 'assistant.login', 'claude')
+    d.click('assistant.defaultProvider')
+    expect(d.press('Down', 'Return'), 'assistant.defaultProvider', 'codex')
+    assert not install(d.click('assistant.install.copilot'))
+    assert 'Install GitHub Copilot?' in d.names(), d.names()
+    page.shot('assistant-installer')
+    assert not install(d.press('Escape'))
+    assert not install(d.click('assistant.install.copilot'))
+    assert install(d.press('Tab', 'space')) == [['assistant.install', 'copilot']], d.last
+    assert not install(d.click('assistant.install.copilot'))
+    providers[-1]['installCommand'] = 'updated-installer'
+    page.show()
+    assert not install(d.press('Tab', 'space'))
+    page.under('assistant.install.copilot', 'The installer changed. Choose Install again to review it.', error=True)
+    d.resize(420, 1050)
+    page.show(inputs=dict(shortcuts=dict(assistant=[], actions=[])), font_size=2*LABEL_SIZE)
+    assert 'Open Assistant (Super+K)' not in d.names() and 'Off' in d.names(), d.names()
+    page.shot('assistant-accounts-large')
+
+
 def check_actions(d):
     page = Page(d, 'actions', tab=1, assistant={}, mcp=dict(enabled=True, tierWrite='ask'))
     # The second choice says what it does: "Off" read as never asked as easily as never done.
@@ -874,8 +918,8 @@ def check_actions(d):
 
 def check_actions_tabs(d):
     """Actions & AI is six tabs. Each shows its own settings, search lands on the tab that holds what was
-    asked for, and a window too narrow for every name on one line gets the same choice as a menu."""
-    tabs = ['Assistant', 'Permissions', 'On This Device', 'Actions & Recall', 'Connections', 'Usage']
+    asked for, and narrow windows retain all six choices with the current title underneath."""
+    tabs = ['Assistant', 'Permissions', 'Local AI', 'Actions', 'Connections', 'Usage']
     own = ['Add Custom Agent…', 'In Safe Mode', 'On-Device Models', 'Selection Services (Super+/)',
            'External Terminal & IDE Agents (MCP)', 'Check Again']
     service = dict(id='translate', label='Translate', provider='Qwen 3', location='device', enabled=True)
@@ -898,21 +942,21 @@ def check_actions_tabs(d):
     assert shown() == ['Connections'], shown()
     page.shot('actions-ai-connections')
     # One Tab stop: the arrow keys change the tab and keep the focus on it.
-    click('Press Super+A anywhere, click Assistant in the Dock, or press Shift+Enter in Actions (Super+/)')
+    click('Manage your assistants, local models and desktop actions.')
     for _ in range(6):
         if d.focus() == ['Connections']:
             break
         d.key('Tab')
     d.focused('Connections')
     d.key('Left')
-    assert shown() == ['Actions & Recall'] and d.focus() == ['Actions & Recall'], (shown(), d.focus())
+    assert shown() == ['Actions'] and d.focus() == ['Actions'], (shown(), d.focus())
     page.shot('actions-ai-recall')
     d.key('Left')
-    assert shown() == ['On This Device'] and d.focus() == ['On This Device'], (shown(), d.focus())
+    assert shown() == ['Local AI'] and d.focus() == ['Local AI'], (shown(), d.focus())
     page.shot('actions-ai-device')
     # What the shell says next leaves the tab alone.
     page.show(mcp=dict(enabled=True, tierWrite='off'))
-    assert shown() == ['On This Device'], shown()
+    assert shown() == ['Local AI'], shown()
     d.goto('trash')
     assert shown() == ['Permissions'], shown()
     d.focused('Save items, change settings & move to Trash, Never')
@@ -923,23 +967,29 @@ def check_actions_tabs(d):
     d.focused('Check Again')
     d.goto('default assistant')
     assert shown() == ['Assistant'], shown()
-    # The window as it opens, and one of a single column, fit the six names. With large text it cannot, and the tabs become one menu.
+    # All six tabs stay accessible even when only the icons fit.
     for width in (872, 640):
         d.resize(width, 1240)
         assert all(name in d.names() for name in tabs), (width, d.names())
     page.shot('actions-ai-narrow')
-    page.show(font_size=LABEL_SIZE + 7)
+    d.resize(320, 1240)
+    page.show(font_size=28)
     time.sleep(0.6)
     names = d.names()
-    assert 'Section, Assistant' in names and 'Permissions' not in names and shown() == ['Assistant'], names
-    d.goto('trash')
-    assert 'Section, Permissions' in d.names() and shown() == ['Permissions'], d.names()
+    assert all(name in names for name in tabs) and shown() == ['Assistant'], names
+    for name in tabs:
+        box = d.node(name).get_extents(Atspi.CoordType.WINDOW)
+        assert 0 <= box.x < box.x + box.width <= 320 and box.height >= 44, (name, box.x, box.width, box.height)
+    assert names.count('Assistant') == 2, names  # Tab and heading
     page.shot('actions-ai-narrow-large-text')
+    d.goto('trash')
+    names = d.names()
+    assert names.count('Permissions') == 2 and shown() == ['Permissions'], names
     d.resize(900, 1240)
     page.show(font_size=LABEL_SIZE)
     time.sleep(0.6)
     assert all(name in d.names() for name in tabs) and shown() == ['Permissions'], d.names()
-    print('Actions & AI: six tabs, by pointer, arrow keys and search, and one menu when large text leaves no room')
+    print('Actions & AI: six tabs, by pointer, arrow keys and search, including icons with large text')
 
 
 def check_network(d):
@@ -1022,7 +1072,7 @@ def check_stopping(d):
 
 
 CHECKS = [check_desktop, check_region, check_wallpaper, check_navigation, check_gallery, check_appearance, check_typography, check_lock, check_power, check_sound_and_displays, check_displays, check_adaptive_brightness, check_input, check_about,
-          check_privacy, check_users, check_printers, check_casting, check_pairing, check_actions, check_actions_tabs,
+          check_privacy, check_users, check_printers, check_casting, check_pairing, check_assistant_accounts, check_actions, check_actions_tabs,
           check_network, check_preview,
           check_stopping]
 

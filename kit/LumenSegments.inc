@@ -163,12 +163,14 @@
     }
     [self setNeedsDisplay:YES];
 }
+- (void)configureSegment:(LMSegmentButton *)button {
+    [button configure:[button title] label:[button title] selected:[button tag]==selected palette:LMPaletteCurrent()];
+}
 - (void)setSelectedIndex:(NSInteger)index {
     if (index < 0 || index >= (NSInteger)[[self subviews] count]) return;
     BOOL focused = [[self window] firstResponder] == [self selectedButton];
     selected = index;
-    for (LMSegmentButton *button in [self subviews])
-        [button configure:[button title] label:[button title] selected:[button tag]==index palette:LMPaletteCurrent()];
+    for (LMSegmentButton *button in [self subviews]) [self configureSegment:button];
     if (focused) [[self window] makeFirstResponder:[self selectedButton]];
     [self setNeedsDisplay:YES];
 }
@@ -253,5 +255,59 @@
     NSBezierPath *path = [NSBezierPath bezierPathWithRoundedRect:r xRadius:radius yRadius:radius];
     [LMRawColor(p.segmentedSelectedBg) setFill]; [path fill];
     [LMRawColor(p.segmentedSelectedBorder) setStroke]; [path setLineWidth:LMStrokeRule]; [path stroke];
+}
+@end
+
+enum { LMPageInline, LMPageStacked, LMPageIcons };
+
+@implementation LMPageTabs
+- (id)initWithTitles:(NSArray *)titles compactTitles:(NSArray *)shortTitles target:(id)target action:(SEL)action {
+    NSParameterAssert(!shortTitles || [shortTitles count] == [titles count]);
+    if ((self = [super initWithFrame:NSZeroRect labels:titles target:target action:action])) {
+        pageTitles = [titles copy];
+        compactTitles = [(shortTitles ?: titles) copy];
+        [self setSegmentPadding:LMSpace2];
+    }
+    return self;
+}
+- (void)dealloc {
+    [pageTitles release];
+    [compactTitles release];
+    [super dealloc];
+}
+- (BOOL)isIconOnly { return pageMode == LMPageIcons; }
+- (NSString *)selectedTitle { return [pageTitles objectAtIndex:selected]; }
+- (void)configureSegment:(LMSegmentButton *)button {
+    if (!pageTitles) { [super configureSegment:button]; return; }
+    NSInteger index = [button tag];
+    NSString *name = [pageTitles objectAtIndex:index];
+    NSString *label = [self isIconOnly] ? @"" : pageMode == LMPageStacked ? [compactTitles objectAtIndex:index] : name;
+    [button configure:name label:label selected:index==selected palette:LMPaletteCurrent()];
+}
+- (CGFloat)configureForWidth:(CGFloat)width scale:(CGFloat)scale {
+    // Measure both labeled presentations independently of the current one.
+    // A hidden page contributes no width and retains its original index.
+    scale = MAX(1.0, scale);
+    CGFloat icon = round(17 * MIN(scale, 1.35));
+    CGFloat inlineWidth = 0, stackedWidth = 0;
+    for (NSButton *button in [self visibleButtons]) {
+        NSInteger i = [button tag];
+        CGFloat full = LMStableTextWidth([pageTitles objectAtIndex:i], LMTypeLabelSize * scale, LMTypeSemiBoldWeight);
+        CGFloat brief = LMStableTextWidth([compactTitles objectAtIndex:i], LMTypeCaptionSize * scale, LMTypeSemiBoldWeight);
+        inlineWidth += MAX(LMSizeTarget, ceil(full + icon + LMSpace2 + 2*padding));
+        stackedWidth += MAX(LMSizeTarget, ceil(MAX(brief, icon) + 2*padding));
+    }
+    NSInteger mode = width >= inlineWidth ? LMPageInline : width >= stackedWidth ? LMPageStacked : LMPageIcons;
+    if (pageMode != mode || pageScale != scale) {
+        pageMode = mode;
+        pageScale = scale;
+        [self setEqualWidths:[self isIconOnly]];
+        [self setSymbolSize:[self isIconOnly] ? round(19 * MIN(scale, 1.35)) : icon aboveTitle:mode == LMPageStacked];
+        [self setSegmentFont:LMFont((mode == LMPageStacked ? LMTypeCaptionSize : LMTypeLabelSize) * scale, NO)];
+        [self setSelectedIndex:selected];
+        [self resizeSubviewsWithOldSize:[self bounds].size];
+    }
+    if ([self isIconOnly]) return LMSizeTouchTarget;
+    return round((mode == LMPageStacked ? 54 : 38) * scale);
 }
 @end

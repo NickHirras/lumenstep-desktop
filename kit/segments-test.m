@@ -73,6 +73,24 @@ int main(void) {
     assert([devices visibleCount] == 5 && NSWidth([[devices buttonAtIndex:3] frame]) == 124);
     [devices release];
 
+    // Page titles remain available to accessibility and tooltips in every layout.
+    LMPageTabs *tabs = [[LMPageTabs alloc] initWithTitles:[NSArray arrayWithObjects:@"Pointing Stick",@"Keyboard",@"Touchscreen",nil]
+        compactTitles:[NSArray arrayWithObjects:@"Stick",@"Keyboard",@"Touch",nil] target:target action:@selector(select:)];
+    [[window contentView] addSubview:tabs];
+    [window makeFirstResponder:[tabs selectedButton]];
+    [tabs configureForWidth:800 scale:1];
+    assert([[[tabs selectedButton] title] isEqual:@"Pointing Stick"]);
+    [tabs configureForWidth:220 scale:1];
+    assert([[[tabs selectedButton] title] isEqual:@"Stick"]);
+    assert([tabs configureForWidth:220 scale:2] == LMSizeTouchTarget);
+    assert([tabs isIconOnly] && ![[[tabs selectedButton] title] length]);
+    assert([[[tabs selectedButton] toolTip] isEqual:@"Pointing Stick"]);
+    [tabs setSelectedIndex:2];
+    assert([[tabs selectedTitle] isEqual:@"Touchscreen"] && [window firstResponder]==[tabs selectedButton]);
+    [tabs configureForWidth:800 scale:1];
+    assert([[[tabs selectedButton] title] isEqual:@"Touchscreen"] && [window firstResponder]==[tabs selectedButton]);
+    [tabs release];
+
     // Animated LMBarButton symbols: stateful popup-open springs, momentary pulses, and LMReducedMotion 0 ms settle.
     LMPalette pal = LMPaletteCurrent();
     LMBarButton *sliders = [[LMBarButton alloc] initWithFrame:NSMakeRect(0,0,32,32)];

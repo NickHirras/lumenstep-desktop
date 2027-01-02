@@ -128,11 +128,11 @@ def sample_hf():
                 quants=[
                     dict(id='q4_k_m', label='Q4_K_M', sizeText='18.56 GB', recommended=True,
                          fits=True, fitLabel='Fits',
-                         fitDetail='~24 tokens/s · Up to 16K context · Allow about 19.8 GB.',
+                         performance='~24 tokens/s', fitDetail='Context up to 16K tokens · Est. memory 19.8 GB',
                          modelId='hf-unsloth--qwen3-30b-a3b-gguf--q4_k_m'),
                     dict(id='q8_0', label='Q8_0', sizeText='32.40 GB', recommended=False,
                          fits=False, fitLabel='Too large',
-                         fitDetail='Needs about 33.8 GB of memory.',
+                         fitDetail='Too large for this computer · Est. memory 33.8 GB',
                          modelId='hf-unsloth--qwen3-30b-a3b-gguf--q8_0'),
                 ],
             ),
@@ -153,7 +153,7 @@ def sample_hf():
                 quants=[
                     dict(id='q4_0', label='Q4_0', sizeText='5.20 GB', recommended=True,
                          fits=True, fitLabel='Fast · Fits VRAM',
-                         fitDetail='Fits in graphics memory · Up to 32K context · Allow about 6.4 GB.',
+                         performance='Fits in graphics memory', fitDetail='Context up to 32K tokens · Est. memory 6.4 GB',
                          modelId='hf-example--gemma-vision-gguf--q4_0'),
                 ],
             ),
@@ -166,7 +166,7 @@ def check(d):
     push(d, extra=dict(page=17))
     assert page() == 'Actions & AI'
     assert 'Sign In…' not in d.names()
-    click(d, 'On This Device')
+    click(d, 'Local AI')
     # Other Model Services moved off On This Device onto Connections.
     assert 'Connect Ollama' not in d.names(), d.names()
     assert 'Connect Ollama or Other Local Services…' in d.names(), d.names()
@@ -189,27 +189,51 @@ def check(d):
     action(d, 'connect', 'ollama')
     d.key('shift+Tab')
     action(d, 'disconnect', 'ollama')
-    # Return to On This Device via search (it opens directly on the On This Device tab).
+    # Search opens Local AI directly.
     d.goto('browse hugging face')
     assert 'Browse Hugging Face…' in d.names(), d.names()
 
     # Browse Hugging Face sub-view: initial search, filters, quant selector, license review, direct download.
     assert click(d, 'Browse Hugging Face…') == [['assistant.hfSearch', '']], d.last
     push(d, hf=sample_hf())
-    assert any(n.startswith('Qwen3 30B A3B,') for n in d.names()) and any(n.startswith('Gemma Vision,') for n in d.names()), d.names()
+    assert 'Qwen3 30B A3B' in d.names() and 'Gemma Vision' in d.names(), d.names()
+    assert d.frame('hf.quant.unsloth/Qwen3-30B-A3B-GGUF')[2] == d.frame('hf.quant.example/Gemma-Vision-GGUF')[2]
     d.shot('hf-browse')
     click(d, 'Vision')
-    assert any(n.startswith('Gemma Vision,') for n in d.names()) and not any(n.startswith('Qwen3 30B A3B,') for n in d.names()), d.names()
+    assert 'Gemma Vision' in d.names() and 'Qwen3 30B A3B' not in d.names(), d.names()
     click(d, 'Tools')
-    assert any(n.startswith('Qwen3 30B A3B,') for n in d.names()) and any(n.startswith('Gemma Vision,') for n in d.names()), d.names()
+    assert 'Qwen3 30B A3B' in d.names() and 'Gemma Vision' in d.names(), d.names()
     click(d, 'All Compatible')
+    click(d, 'Fits This Computer')
     # Switch Qwen3 quant from Q4_K_M to Q8_0 (Too large).
     d.click('hf.quant.unsloth/Qwen3-30B-A3B-GGUF')
     d.press('Down', 'Return')
-    assert any('Needs about 33.8 GB of memory.' in n for n in d.names()), d.names()
+    assert 'Too large for this computer · Est. memory 33.8 GB' in d.names(), d.names()
+    d.shot('hf-warning')
     d.click('hf.quant.unsloth/Qwen3-30B-A3B-GGUF')
     d.press('Up', 'Return')
     assert click(d, 'Download Qwen3 30B A3B') == [['assistant.hfInstall', ['unsloth/Qwen3-30B-A3B-GGUF', 'q4_k_m']]], d.last
+    # The selected file owns its progress and action, even as the catalog refreshes.
+    model = sample_hf()['results'][0]['quants'][0]['modelId']
+    item = dict(id=model, name='Qwen3 30B A3B')
+    push(d, hf=sample_hf(), models=[item], active=model, progress=.47)
+    assert 'Downloading · 47%' in d.names(), d.names()
+    d.shot('hf-progress')
+    assert click(d, 'Cancel Qwen3 30B A3B') == [['assistant.model', ['cancel', model]]]
+    push(d, hf=sample_hf(), models=[dict(item, queued=True)])
+    assert 'Queued' in d.names() and 'Cancel Qwen3 30B A3B' in d.names()
+    push(d, hf=sample_hf(), models=[dict(item, installed=True)])
+    assert click(d, 'Optimize Qwen3 30B A3B') == [['assistant.model', ['optimize', model]]]
+    push(d, hf=sample_hf(), models=[dict(item, installed=True, benchmarks=SAMPLES)])
+    assert click(d, 'Open in Assistant Qwen3 30B A3B') == [['assistant.model', ['open', model]]]
+    long_names = sample_hf()
+    long_names['results'][0]['quants'][0]['label'] = 'Qwen3-30B-A3B-DenseOnly-Long-Variant-Name-Q4_K_M'
+    push(d, hf=long_names)
+    assert d.frame('hf.quant.unsloth/Qwen3-30B-A3B-GGUF')[2] == d.frame('hf.quant.example/Gemma-Vision-GGUF')[2]
+    d.resize(520, 1120)
+    d.shot('hf-narrow')
+    d.resize(980, 1070)
+    push(d, hf=sample_hf())
     # License-reviewed repo asks for explicit agreement.
     assert click(d, 'Download Gemma Vision') == [], d.last
     assert 'Agree and Download' in d.names(), d.names()

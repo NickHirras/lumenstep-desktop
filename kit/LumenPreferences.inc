@@ -63,6 +63,7 @@
     NSArray *controls;
     CGFloat size, minimum, height, gap, topGap, indent;
     BOOL bold, muted, stacked, separated, sample, hugControls, ungrouped;
+    BOOL groupHeader; // A text row that starts a new plate, even after another plate.
     BOOL noteInside; // the one control draws a card, and the note is written at its foot
     NSRect frame, plateRect;
 }
@@ -146,7 +147,7 @@ static CGFloat lmPrefChoiceWidth(NSPopUpButton *popup, NSFont *font, CGFloat sca
 @end
 
 static BOOL lmRowIsPlated(LMPreferenceRow *row, BOOL grouped) {
-    return grouped && row && [row->controls count]>0 && !row->ungrouped && !row->sample;
+    return grouped && row && (row->groupHeader || [row->controls count]>0) && !row->ungrouped && !row->sample;
 }
 
 @implementation LMPreferences
@@ -277,8 +278,9 @@ static BOOL lmRowIsPlated(LMPreferenceRow *row, BOOL grouped) {
     for (NSUInteger rowIdx=0; rowIdx<totalEntries; rowIdx++) {
         LMPreferenceRow *row=[entries objectAtIndex:rowIdx];
         BOOL plated=lmRowIsPlated(row,grouped);
-        BOOL prevPlated=rowIdx>0 && lmRowIsPlated([entries objectAtIndex:rowIdx-1],grouped);
-        BOOL nextPlated=(rowIdx+1<totalEntries) && lmRowIsPlated([entries objectAtIndex:rowIdx+1],grouped);
+        BOOL prevPlated=!row->groupHeader && rowIdx>0 && lmRowIsPlated([entries objectAtIndex:rowIdx-1],grouped);
+        LMPreferenceRow *next=rowIdx+1<totalEntries ? [entries objectAtIndex:rowIdx+1] : nil;
+        BOOL nextPlated=lmRowIsPlated(next,grouped) && !next->groupHeader;
         if (row->topGap>0 && y>LMLayoutPageInset && !prevPlated) y+=row->topGap;
         CGFloat top=y;
         CGFloat padX=plated ? MIN(LMSpace4,floor(w*0.05)) : 0;
@@ -398,7 +400,7 @@ static BOOL lmRowIsPlated(LMPreferenceRow *row, BOOL grouped) {
                 y=MAX(y+target,lineMaxY);
             } else if (singleInlineChoice) {
                 NSPopUpButton *pop=(NSPopUpButton *)firstCtrl;
-                CGFloat cw=lmPrefChoiceWidth(pop,font,scale,available);
+                CGFloat cw=MIN(available,MAX(minWidth,lmPrefChoiceWidth(pop,font,scale,available)));
                 NSRect cell=NSMakeRect(areaX+available-cw,y+MAX(0,centerOffset),cw,controlH);
                 if (rtl) cell.origin.x=(areaX+available)-NSMaxX(cell)+areaX;
                 [pop setFrame:cell];
@@ -549,7 +551,11 @@ static BOOL lmRowIsPlated(LMPreferenceRow *row, BOOL grouped) {
         LMPreferenceRow *row=[entries objectAtIndex:idx];
         if (!lmRowIsPlated(row,grouped)) { idx++; continue; }
         NSUInteger end=idx;
-        while (end+1<count && lmRowIsPlated([entries objectAtIndex:end+1],grouped)) end++;
+        while (end+1<count) {
+            LMPreferenceRow *next=[entries objectAtIndex:end+1];
+            if (!lmRowIsPlated(next,grouped) || next->groupHeader) break;
+            end++;
+        }
         NSRect plate=NSUnionRect(row->plateRect,((LMPreferenceRow *)[entries objectAtIndex:end])->plateRect);
         if (NSIntersectsRect(plate,dirty)) {
             BOOL rtl=LMViewIsRTL(self);

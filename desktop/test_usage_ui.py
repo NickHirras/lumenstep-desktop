@@ -22,6 +22,7 @@ if __name__ != '__main__':
 import testenv
 testenv.isolate(integration=True)
 
+import peripheral_power
 from settings_ui_driver import OUT, Driver  # noqa: E402
 from usage_samples import DAY, HOUR, agent, limit, samples, usage  # noqa: E402
 
@@ -336,13 +337,16 @@ def check_compact(d):
 def check_battery(d):
     """The other card that draws a meter: it grows with the text."""
     pen = dict(id='pen0', name='Sample Pen', category='stylus', capacity=78, hasBattery=True, status='Connected')
+    batteries = peripheral_power._normalize_fixture(dict(devices=[pen]), time.time(),
+                                                     digitizer_present=False, digitizer_name='')
     tall = {}
     for font in (14, 28):
-        d.push({}, page=10, tab=6, font_size=font, inputs=dict(layoutNames=['System default'], layout=0), peripheralBatteries=dict(byCategory=dict(stylus=[pen]), stylus=dict(pen, present=True)))
+        d.push({}, page=10, tab=6, font_size=font, inputs=dict(layoutNames=['System default'], layout=0), peripheralBatteries=batteries)
         d.shot(f'battery-{font}')
         x, y, w, h = d.frame('bat.stylus.pen0')
-        # The rows of the bar in the middle of the card, up from its lower edge.
-        picture = subprocess.check_output(['convert', f'{OUT}/battery-{font}.png', '-crop', f'1x40+{x}+{y + h // 2 - 42}', '+repage',
+        # The meter occupies the trailing quarter before the percentage.
+        x += (-1 if MIRRORED else 1) * (w // 4)
+        picture = subprocess.check_output(['convert', f'{OUT}/battery-{font}.png', '-crop', f'1x40+{x}+{y - 20}', '+repage',
                                            '-depth', '8', 'rgb:-'])
         rows = [picture[i:i + 3] for i in range(0, len(picture), 3)]
         tall[font] = sum(sum(abs(a - b) for a, b in zip(row, rows[-1])) > 12 for row in rows)

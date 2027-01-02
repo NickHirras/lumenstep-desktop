@@ -19,7 +19,8 @@ typedef enum {
     LMIconGlobe, LMIconArrowUpLeft,
     LMIconMail, LMIconPhone, LMIconBuilding, LMIconEdit,
     LMIconCalendar, LMIconSend, LMIconTag, LMIconUpdates, LMIconChip,
-    LMIconTerminal, LMIconArrowBack, LMIconArrowForward
+    LMIconTerminal, LMIconArrowBack, LMIconArrowForward,
+    LMIconSparkles, LMIconShield, LMIconBolt, LMIconPlug, LMIconGauge
 } LMIcon;
 
 static inline NSBezierPath *LMIconPath(LMIcon icon, NSRect rect, BOOL rtl) {
@@ -112,6 +113,25 @@ static inline NSBezierPath *LMIconPath(LMIcon icon, NSRect rect, BOOL rtl) {
         case LMIconTerminal:
             LM_BOX(2,3,16,14,2.5); LM_MOVE(6,7.5); LM_LINE(8.8,10); LM_LINE(6,12.5);
             LM_MOVE(11,13); LM_LINE(14,13); break;
+        case LMIconSparkles:
+            LM_MOVE(8,3); LM_CURVE(15,11, 9,9, 10,10); LM_CURVE(8,18, 10,12, 9,13);
+            LM_CURVE(1.5,11, 7,13, 6,12); LM_CURVE(8,3, 6,10, 7,9); [path closePath];
+            LM_MOVE(15.5,1.5); LM_LINE(15.5,6.5); LM_MOVE(13,4); LM_LINE(18,4); break;
+        case LMIconShield:
+            LM_MOVE(10,2); LM_LINE(17,5); LM_LINE(17,8);
+            LM_CURVE(10,18, 17,13, 14,16); LM_CURVE(3,8, 6,16, 3,13);
+            LM_LINE(3,5); [path closePath]; break;
+        case LMIconBolt:
+            LM_MOVE(11.5,1.5); LM_LINE(3,11.5); LM_LINE(9,11.5); LM_LINE(8.5,18.5);
+            LM_LINE(17,8.5); LM_LINE(11,8.5); [path closePath]; break;
+        case LMIconPlug:
+            LM_MOVE(7,2); LM_LINE(7,6); LM_MOVE(13,2); LM_LINE(13,6);
+            LM_MOVE(3,6); LM_LINE(17,6); LM_MOVE(5,6); LM_LINE(5,10);
+            LM_CURVE(15,10, 5,16.5, 15,16.5); LM_LINE(15,6);
+            LM_MOVE(10,15); LM_LINE(10,18); break;
+        case LMIconGauge:
+            LM_MOVE(3,15); LM_CURVE(10,3, 0,10, 3.5,3); LM_CURVE(17,15, 16.5,3, 20,10);
+            [path closePath]; LM_MOVE(10,12); LM_LINE(14,7); break;
         case LMIconChip:
             LM_BOX(4,4,12,12,2); LM_BOX(7.5,7.5,5,5,0.8);
             for (int i = 7; i <= 13; i += 3) {

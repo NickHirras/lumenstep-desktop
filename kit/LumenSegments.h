@@ -32,3 +32,16 @@
 - (void)setSymbolSize:(CGFloat)size aboveTitle:(BOOL)above;
 - (void)drawSymbolAtIndex:(NSInteger)index inRect:(NSRect)rect color:(NSColor *)color;
 @end
+
+// Illustrated sub-pages. Subclass to draw each symbol. Keep the selected title
+// visible below the strip when the only room left is for the icons.
+@interface LMPageTabs : LMSegments {
+    NSArray *pageTitles, *compactTitles;
+    CGFloat pageScale;
+    NSInteger pageMode;
+}
+- (id)initWithTitles:(NSArray *)titles compactTitles:(NSArray *)shortTitles target:(id)target action:(SEL)action;
+- (CGFloat)configureForWidth:(CGFloat)width scale:(CGFloat)scale;
+- (BOOL)isIconOnly;
+- (NSString *)selectedTitle;
+@end

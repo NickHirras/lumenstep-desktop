@@ -284,7 +284,7 @@ class CatalogTest(unittest.TestCase):
         with patch.object(models.shutil, 'disk_usage', return_value=SimpleNamespace(free=1)):
             self.assertIn('storage', self.run_job()['status'])
         local_runtime.status.return_value['available'] = False
-        self.assertIn('On This Device to install', self.run_job()['status'])
+        self.assertIn('Local AI to install', self.run_job()['status'])
         self.fetch.assert_not_called()
 
     def test_symlink_is_not_followed(self):

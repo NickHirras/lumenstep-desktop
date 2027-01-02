@@ -124,7 +124,7 @@ static const SettingsPage settingsPages[] = {
     {8, Personalization, @"Default Apps", @"Choose which app opens your files and links",
      @"applications associations open with terminal console emulator xdg-terminal-exec folders directories file manager plain text markdown pdf jpeg jpg png webp svg images video streams iptv watch audio music listen feeds rss opml reader fonts archives zip web links protocols uri schemes email mailto browser files calendar ics contacts vcard packages deb store"},
 
-    {17, System, @"Actions & AI", @"Press Super+A anywhere, click Assistant in the Dock, or press Shift+Enter in Actions (Super+/)",
+    {17, System, @"Actions & AI", @"Manage your assistants, local models and desktop actions.",
      @"actions services super slash providers assistant ai agent mcp lumen-mcp external servers stdio json import github sqlite claude codex antigravity grok copilot github copilot acp install sign in subscription full access unsupervised yolo external cli terminal ide usage limits quota plan left remaining reset"},
     {13, System, @"Clipboard", @"Find and reuse copied text and images", @"copy paste history memory super v"},
     {12, System, @"Notifications", @"Choose how apps reach you on the panel and in history", @"alerts do not disturb bell silent"},
@@ -155,7 +155,7 @@ static BOOL matchesSearch(NSArray *terms, NSString *title, NSString *keywords) {
     return YES;
 }
 
-static NSArray *actionsTabTitles(void) { return words(@"Assistant|Permissions|On This Device|Actions & Recall|Connections|Usage"); }
+static NSArray *actionsTabTitles(void) { return words(@"Assistant|Permissions|Local AI|Actions|Connections|Usage"); }
 enum { ActionsUsageTab = 5 };
 
 // Each match names its destination. Never route a search by translated text or row index.
@@ -347,7 +347,7 @@ static const Destination destinations[]={
     {17,@"mcp.tierWrite",@"Save items, change settings & move to Trash",@"mcp write approval trash settings ask never allow",1},
     {17,@"assistant.defaultFolderMode",@"New conversations can access",@"assistant folder scratch home workspace sandbox",1},
     {17,@"mcp.allowExternalCLIs",@"External Terminal & IDE Agents (MCP)",@"external cli terminal ide mcp config copy",4},
-    {17,@"assistant.externalMcp",@"External Tool Servers (MCP)",@"external tool mcp servers stdio json import clipboard github sqlite workspace tools",4},
+    {17,@"assistant.externalMcp",@"Tool Servers (MCP)",@"external tool mcp servers stdio json import clipboard github sqlite workspace tools",4},
     {17,@"assistant.fullAccessDefault",@"New conversations start in",@"yolo full access unsupervised safe mode danger skip permissions ask",1},
     {17,@"usage.check",@"Usage",@"assistant agent plan limits quota allowance remaining left used up reset session week month requests subscription extra billing check again claude codex antigravity copilot grok",ActionsUsageTab},
     {17,@"usage.reset",@"Use Early Reset…",@"assistant agent limit usage reset now sooner credit codex",ActionsUsageTab},
@@ -1418,14 +1418,15 @@ static void drawBrandEmblem(NSString *brandId, NSString *chassisKind, unsigned i
 // The controls stand beside the words while those have room, and below them otherwise, so words wrap at a
 // large text size and are never cut. Frames are logical (leading = left).
 typedef struct {
-    CGFloat height, controlsY, controlHeight; // the card, and where its controls start or are centered
+    CGFloat height, controlsY, controlHeight, pad; // the card, and where its controls start or are centered
     BOOL below;
     NSRect name, detail, badge;
     CGFloat pictureY; // the middle of the words
 } CardRow;
-static CardRow arrangeCard(CGFloat w, CGFloat lead, CGFloat controlsWidth, NSString *name, NSString *detail, NSSize badge, CGFloat scale) {
+static CardRow arrangeCard(CGFloat w, CGFloat lead, CGFloat controlsWidth, NSString *name, NSString *detail, NSSize badge, CGFloat scale, CGFloat pad) {
     CardRow c;
-    CGFloat pad=LMSpace3, badgeW=badge.width>0 ? badge.width+LMSpace2 : 0;
+    c.pad=pad;
+    CGFloat badgeW=badge.width>0 ? badge.width+LMSpace2 : 0;
     NSFont *bold=LMFont(LMTypeLabelSize*scale,YES), *caption=LMFont(LMTypeCaptionSize*scale,NO);
     c.controlHeight=MAX(LMSizeControl,round(30.0*scale));
     CGFloat beside=w-lead-pad-badgeW-(controlsWidth>0 ? controlsWidth+LMSpace2 : 0);
@@ -1453,10 +1454,10 @@ static CGFloat cardButtonWidth(NSButton *button, CGFloat minimum, CGFloat scale)
 }
 static BOOL cardButtonsStack(CGFloat first, CGFloat second, CGFloat room) { return second>0 && MAX(first,second)>floor((room-LMSpace2)/2); }
 static CGFloat cardButtonsExtra(CardRow c, CGFloat w, CGFloat first, CGFloat second) {
-    return c.below && cardButtonsStack(first,second,w-2*LMSpace3) ? c.controlHeight+LMSpace2 : 0;
+    return c.below && cardButtonsStack(first,second,w-2*c.pad) ? c.controlHeight+LMSpace2 : 0;
 }
 static void placeCardButtons(CardRow c, NSRect b, NSButton *first, CGFloat firstW, NSButton *second, CGFloat secondW, BOOL rtl) {
-    CGFloat w=NSWidth(b), pad=LMSpace3, h=c.controlHeight, y=c.controlsY, room=w-2*pad;
+    CGFloat w=NSWidth(b), pad=c.pad, h=c.controlHeight, y=c.controlsY, room=w-2*pad;
     if (!c.below) {
         [second setFrame:LMLogicalRect(b,NSMakeRect(w-pad-secondW,y,secondW,h),rtl)];
         [first setFrame:LMLogicalRect(b,NSMakeRect(w-pad-firstW-(second ? secondW+LMSpace2 : 0),y,firstW,h),rtl)];
@@ -1587,7 +1588,7 @@ static NSColor *batteryWarningInk(NSDictionary *info);
         pill=LMMeasureTabularString([self battery],[self batteryAttributes]);
         pill=NSMakeSize(ceil(pill.width)+14,ceil(pill.height)+4);
     }
-    CardRow c=arrangeCard(w,LMSpace3+LMSizeRow+LMSpace3,side,text(device,@"name"),[self detail],pill,textScale);
+    CardRow c=arrangeCard(w,LMSpace3+LMSizeRow+LMSpace3,side,text(device,@"name"),[self detail],pill,textScale,LMSpace3);
     c.height+=cardButtonsExtra(c,w,first,second);
     return c;
 }
@@ -1817,10 +1818,10 @@ static void drawBattery(NSRect b, NSDictionary *info, BOOL card, CGFloat figureW
     NSDictionary *provider;
     NSButton *primaryBtn, *secondaryBtn;
     CGFloat textScale;
-    BOOL rtl;
+    BOOL rtl, grouped;
 }
 - (void)configure:(NSDictionary *)prov primary:(NSButton *)pBtn secondary:(NSButton *)sBtn
-            scale:(CGFloat)s rtl:(BOOL)rightToLeft;
+            grouped:(BOOL)inGroup scale:(CGFloat)s rtl:(BOOL)rightToLeft;
 - (CGFloat)preferredHeightForWidth:(CGFloat)width scale:(CGFloat)s;
 - (void)layoutControls;
 @end
@@ -1832,10 +1833,10 @@ static void drawBattery(NSRect b, NSDictionary *info, BOOL card, CGFloat figureW
     [super dealloc];
 }
 - (void)configure:(NSDictionary *)prov primary:(NSButton *)pBtn secondary:(NSButton *)sBtn
-            scale:(CGFloat)s rtl:(BOOL)rightToLeft {
+            grouped:(BOOL)inGroup scale:(CGFloat)s rtl:(BOOL)rightToLeft {
     [provider release]; provider=[prov retain];
     primaryBtn=pBtn; secondaryBtn=sBtn;
-    textScale=MAX(1.0,s); rtl=rightToLeft;
+    textScale=MAX(1.0,s); rtl=rightToLeft; grouped=inGroup;
     if (primaryBtn && [primaryBtn superview]!=self) [self addSubview:primaryBtn];
     if (secondaryBtn && [secondaryBtn superview]!=self) [self addSubview:secondaryBtn];
     for (NSView *sub in [[[self subviews] copy] autorelease]) {
@@ -1844,27 +1845,42 @@ static void drawBattery(NSRect b, NSDictionary *info, BOOL card, CGFloat figureW
     [self layoutControls];
     [self setNeedsDisplay:YES];
 }
-- (NSString *)accessibilityLabel {
-    NSString *name=text(provider,@"name");
-    NSString *statusLbl=text(provider,@"statusLabel");
-    NSString *sub=text(provider,@"summarySubtitle");
-    return [statusLbl length] ? [NSString stringWithFormat:@"%@, %@, %@",name,statusLbl,sub]
-        : [NSString stringWithFormat:@"%@, %@",name,sub];
-}
 - (BOOL)isConnected {
     return number(provider,@"ready") || (number(provider,@"installed") && [text(provider,@"authState") isEqual:@"signed_in"]);
 }
-- (NSString *)detail {
-    NSString *own=text(provider,@"summarySubtitle");
-    if ([own length]) return own;
-    return [self isConnected] ? @"Connected" : number(provider,@"installed") ? @"Installed · sign in once with your browser"
-        : @"Not installed on this computer";
+- (NSString *)badge {
+    if (!grouped) return text(provider,@"badge");
+    if ([self isConnected]) return @"Connected";
+    if ([text(provider,@"authState") isEqual:@"needs_login"]) return @"Signed out";
+    return field(provider,@"statusLabel") ?: (number(provider,@"installed") ? @"Installed" : @"Not installed");
 }
-- (NSString *)badge { return field(provider,@"badge") ?: [self isConnected] ? @"Connected" : @""; }
+- (NSString *)detail {
+    NSString *summary=text(provider,@"summarySubtitle");
+    if (!grouped) return summary;
+    if (![self isConnected] || [summary isEqual:[self badge]]) return @"";
+    NSString *prefix=@"Default: ";
+    return [summary hasPrefix:prefix] ? [summary substringFromIndex:[prefix length]] : summary;
+}
+- (NSString *)accessibilityLabel {
+    NSMutableArray *parts=[NSMutableArray arrayWithObject:text(provider,@"name")];
+    if ([[self badge] length]) [parts addObject:[self badge]];
+    if ([[self detail] length]) [parts addObject:[self detail]];
+    return [parts componentsJoinedByString:@", "];
+}
+- (BOOL)stackStatus:(CGFloat)width {
+    return grouped && width-cardBadgeSize([self badge],textScale).width-LMSpace2<LMLayoutNavigationMin*textScale;
+}
+- (NSString *)detailForWidth:(CGFloat)width {
+    NSString *detail=[self detail];
+    if (![self stackStatus:width]) return detail;
+    return [detail length] ? [NSString stringWithFormat:@"%@ · %@",[self badge],detail] : [self badge];
+}
 - (CardRow)arrangeForWidth:(CGFloat)w {
     CGFloat first=cardButtonWidth(primaryBtn,88,textScale), second=cardButtonWidth(secondaryBtn,76,textScale);
-    CardRow c=arrangeCard(w,LMSpace3+9+LMSpace3,first+(second ? second+LMSpace2 : 0),text(provider,@"name"),[self detail],
-        cardBadgeSize([self badge],textScale),textScale);
+    // The preferences group supplies its own insets, border and dividers.
+    CardRow c=arrangeCard(w,grouped ? 0 : LMSpace3+9+LMSpace3,first+(second ? second+LMSpace2 : 0),
+        text(provider,@"name"),[self detailForWidth:w],[self stackStatus:w] ? NSZeroSize : cardBadgeSize([self badge],textScale),
+        textScale,grouped ? 0 : LMSpace3);
     c.height+=cardButtonsExtra(c,w,first,second);
     return c;
 }
@@ -1887,9 +1903,13 @@ static void drawBattery(NSRect b, NSDictionary *info, BOOL card, CGFloat figureW
     LMPalette p=LMPaletteCurrent();
     BOOL connected=[self isConnected];
     CardRow c=[self arrangeForWidth:NSWidth([self bounds])];
-    drawCardWithDot(c,[self bounds],connected ? p.success : number(provider,@"installed") ? p.warning : p.outline,
+    if (grouped) {
+        if (![self stackStatus:NSWidth([self bounds])])
+            aboutDrawWrapped([self badge],LMLogicalRect([self bounds],c.badge,rtl),LMFont(LMTypeCaptionSize*textScale,YES),
+                LMRawColor(connected ? p.success : p.muted),rtl ? NSLeftTextAlignment : NSRightTextAlignment);
+    } else drawCardWithDot(c,[self bounds],connected ? p.success : number(provider,@"installed") ? p.warning : p.outline,
         [self badge],connected ? p.success : p.accentText,textScale,rtl);
-    drawCardWords(c,[self bounds],text(provider,@"name"),[self detail],p.muted,textScale,rtl);
+    drawCardWords(c,[self bounds],text(provider,@"name"),[self detailForWidth:NSWidth([self bounds])],p.muted,textScale,rtl);
 }
 @end
 
@@ -1938,7 +1958,7 @@ static void drawBattery(NSRect b, NSDictionary *info, BOOL card, CGFloat figureW
 - (CardRow)arrangeForWidth:(CGFloat)w {
     CGFloat remove=cardButtonWidth(removeBtn,76,textScale);
     return arrangeCard(w,LMSpace3+9+LMSpace3,LMSizeSwitchWidth+(remove ? remove+LMSpace3 : 0),text(server,@"name"),[self detail],
-        cardBadgeSize([self badge],textScale),textScale);
+        cardBadgeSize([self badge],textScale),textScale,LMSpace3);
 }
 - (CGFloat)preferredHeightForWidth:(CGFloat)width scale:(CGFloat)s { return [self arrangeForWidth:width].height; }
 - (void)layoutControls {
@@ -2305,13 +2325,9 @@ typedef enum {
     InputVisualWorkspaces, InputVisualHistory
 } InputVisualKind;
 
-@interface InputDeviceSegments : LMSegments {
-    int layoutMode;
-    CGFloat cachedScale;
-}
-- (id)initWithTarget:(id)target action:(SEL)action;
-- (CGFloat)configureForWidth:(CGFloat)width scale:(CGFloat)s selected:(int)sel;
-- (BOOL)isIconOnly;
+@interface InputDeviceSegments : LMPageTabs
+@end
+@interface ActionsSegments : LMPageTabs
 @end
 
 @interface InputVisualCard : NSButton {
@@ -2462,9 +2478,7 @@ static NSString *refusalReason(NSString *result, NSString *unavailable) {
     NSButton *undoLayout;
     SystemAboutHero *aboutHero;
     SystemStorageBar *aboutStorageBar;
-    InputDeviceSegments *deviceTabs;
-    LMSegments *actionsTabs;
-    BOOL actionsTabsAsMenu;
+    LMPageTabs *deviceTabs, *actionsTabs;
     AgentUsageClock *usageClock;
     NSMutableSet *usageOpen;            // agents whose every limit is shown
     NSDictionary *usage;                // what is left of each agent's limits, held to what can be shown (usageClean)
@@ -2494,7 +2508,7 @@ static NSString *refusalReason(NSString *result, NSString *unavailable) {
     BackupHealthView *backupsHealth;
     LMFormSheet *backupsSetupForm;
     NSDictionary *backupsPendingSetup;
-    LMPreferenceRow *deviceTabsRow, *stickHeroRow, *userHeroRow, *userGalleryRow, *wallpaperHeroRow, *arrangementRow;
+    LMPreferenceRow *pageTabsRow, *stickHeroRow, *userHeroRow, *userGalleryRow, *wallpaperHeroRow, *arrangementRow;
     NSMutableArray *cardRows, *platedGroupRows;
     NSMutableSet *openActionGroups;
     NSSet *addressKnown;
@@ -2715,59 +2729,15 @@ static void drawInputDeviceGlyphInRect(int idx, NSRect rect, NSColor *ink) {
 }
 
 @implementation InputDeviceSegments
-- (id)initWithTarget:(id)target action:(SEL)action {
-    NSArray *labels=words(@"Keyboard|Mouse|Touchpad|Pointing Stick|Dictation|Touchscreen|Stylus");
-    if ((self=[super initWithFrame:NSZeroRect labels:labels target:target action:action])) {
-        layoutMode=-1;
-        [self setEqualWidths:NO];
-        [self setSymbolSize:17.0 aboveTitle:NO];
-    }
-    return self;
-}
-- (BOOL)isIconOnly { return layoutMode==2; }
 - (void)drawSymbolAtIndex:(NSInteger)index inRect:(NSRect)rect color:(NSColor *)color {
     drawInputDeviceGlyphInRect((int)index,rect,color);
 }
-- (void)setSelectedIndex:(NSInteger)index {
-    [super setSelectedIndex:index];
-    NSArray *fullTitles=words(@"Keyboard|Mouse|Touchpad|Pointing Stick|Dictation|Touchscreen|Stylus");
-    NSArray *shortTitles=words(@"Keyboard|Mouse|Touchpad|Stick|Dictation|Touch|Stylus");
-    LMPalette pal=LMPaletteCurrent();
-    for (NSInteger i=0;i<7 && i<(NSInteger)[[self subviews] count];i++) {
-        LMSegmentButton *btn=(LMSegmentButton *)[self buttonAtIndex:i];
-        NSString *shown=layoutMode==0 ? [fullTitles objectAtIndex:(NSUInteger)i]
-            : (layoutMode==1 ? [shortTitles objectAtIndex:(NSUInteger)i] : @"");
-        [btn configure:[fullTitles objectAtIndex:(NSUInteger)i] label:shown selected:(i==selected) palette:pal];
-    }
-}
-- (CGFloat)configureForWidth:(CGFloat)width scale:(CGFloat)s selected:(int)sel {
-    CGFloat sc=MAX(1.0,s);
-    CGFloat share=[self visibleCount]/5.0; // Fewer devices keep their full names in a narrower window.
-    CGFloat singleLineMin=[self visibleCount]>=7 ? 790.0 : ([self visibleCount]>=6 ? 700.0 : 512.0*share);
-    int nextMode=(width>=round(singleLineMin*sc)) ? 0 : (width>=round(356*share*sc) ? 1 : 2);
-    NSArray *fullTitles=words(@"Keyboard|Mouse|Touchpad|Pointing Stick|Dictation|Touchscreen|Stylus");
-    NSArray *shortTitles=words(@"Keyboard|Mouse|Touchpad|Stick|Dictation|Touch|Stylus");
-    if (nextMode!=layoutMode || fabs(sc-cachedScale)>0.01) {
-        layoutMode=nextMode;
-        cachedScale=sc;
-        [self setEqualWidths:(layoutMode==2)];
-        CGFloat iconSide=round((layoutMode==2 ? 19.0 : 17.0)*MIN(sc,1.35));
-        [self setSymbolSize:iconSide aboveTitle:(layoutMode==1)];
-        NSFont *segFont=LMFont((layoutMode==1 ? LMTypeCaptionSize : LMTypeLabelSize)*sc,NO);
-        LMPalette pal=LMPaletteCurrent();
-        for (NSInteger i=0;i<7 && i<(NSInteger)[[self subviews] count];i++) {
-            LMSegmentButton *btn=(LMSegmentButton *)[self buttonAtIndex:i];
-            NSString *shown=layoutMode==0 ? [fullTitles objectAtIndex:(NSUInteger)i]
-                : (layoutMode==1 ? [shortTitles objectAtIndex:(NSUInteger)i] : @"");
-            [btn setFont:segFont];
-            [btn configure:[fullTitles objectAtIndex:(NSUInteger)i] label:shown selected:(i==sel) palette:pal];
-        }
-        [self resizeSubviewsWithOldSize:[self bounds].size];
-    }
-    [self setSelectedIndex:MAX(0,MIN(6,sel))];
-    if (layoutMode==1) return MAX(54.0,round(54.0*sc));
-    if (layoutMode==2) return MAX(LMSizeTouchTarget,round(44.0*sc));
-    return MAX(38.0,round(38.0*sc));
+@end
+
+@implementation ActionsSegments
+- (void)drawSymbolAtIndex:(NSInteger)index inRect:(NSRect)rect color:(NSColor *)color {
+    static const LMIcon icons[]={LMIconSparkles,LMIconShield,LMIconChip,LMIconBolt,LMIconPlug,LMIconGauge};
+    LMDrawIcon(icons[index],rect,color,LMViewIsRTL(self));
 }
 @end
 
@@ -4805,14 +4775,15 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
         // Joined segments keep every label on one line, or the whole set becomes a choice menu. Measure as if
         // the page scrolled, so that a tab long enough to scroll cannot change the answer.
         CGFloat narrowest=w-[NSScroller scrollerWidth];
-        BOOL asMenu=LMFormWidth(narrowest,LMPageInset(narrowest))<[actionsTabs minimumSingleLineWidth];
         if (page==4 && folioEdit && folioTabs && !folioImport && visibleCount) {
             BOOL menu=LMFormWidth(narrowest,LMPageInset(narrowest))<[folioTabs minimumSingleLineWidth];
             if (menu!=folioMenu) { folioMenu=menu; [self performSelector:@selector(render) withObject:nil afterDelay:0]; }
         }
-        if (page==17 && visibleCount && asMenu!=actionsTabsAsMenu) {
-            actionsTabsAsMenu=asMenu;
-            [self performSelector:@selector(render) withObject:nil afterDelay:0];
+        if (pageTabsRow) {
+            LMPageTabs *tabs=[pageTabsRow->controls firstObject];
+            BOOL hadHeading=[tabs isIconOnly];
+            pageTabsRow->height=[tabs configureForWidth:LMFormWidth(narrowest,LMPageInset(narrowest)) scale:scale];
+            if (hadHeading!=[tabs isIconOnly]) [self performSelector:@selector(render) withObject:nil afterDelay:0];
         }
         for (int pass=0;pass<2;pass++) {
             CGFloat cw=[content contentSize].width;
@@ -4820,7 +4791,6 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
             if (aboutHeroRow) aboutHeroRow->height=[aboutHero preferredHeightForWidth:fw scale:scale];
             if (aboutStorageRow) aboutStorageRow->height=[aboutStorageBar preferredHeightForWidth:fw scale:scale];
             if (backupsHealthRow) backupsHealthRow->height=[(BluetoothDeviceRow *)backupsHealth preferredHeightForWidth:fw scale:scale];
-            if (deviceTabsRow) deviceTabsRow->height=[deviceTabs configureForWidth:fw scale:scale selected:tab];
             if (stickHeroRow) stickHeroRow->height=[stickHero preferredHeightForWidth:fw scale:scale];
             if (userHeroRow) userHeroRow->height=[userHero preferredHeightForWidth:fw scale:scale];
             if (userGalleryRow) userGalleryRow->height=[userGallery preferredHeightForWidth:fw scale:scale];
@@ -4920,10 +4890,9 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
     arrangement=[DisplayArrangement new];
     aboutHero=[SystemAboutHero new];
     aboutStorageBar=[SystemStorageBar new];
-    deviceTabs=[[InputDeviceSegments alloc] initWithTarget:self action:@selector(action:)];
-    actionsTabs=[[LMSegments alloc] initWithFrame:NSZeroRect labels:actionsTabTitles() target:self action:@selector(action:)];
-    [actionsTabs setEqualWidths:NO];
-    [actionsTabs setSegmentPadding:LMSpace2];  // six names on one line in the window as it opens
+    deviceTabs=[[InputDeviceSegments alloc] initWithTitles:words(@"Keyboard|Mouse|Touchpad|Pointing Stick|Dictation|Touchscreen|Stylus")
+        compactTitles:words(@"Keyboard|Mouse|Touchpad|Stick|Dictation|Touch|Stylus") target:self action:@selector(action:)];
+    actionsTabs=[[ActionsSegments alloc] initWithTitles:actionsTabTitles() compactTitles:nil target:self action:@selector(action:)];
     stickHero=[PointingStickHeroView new];
     userHero=[UserProfileHero new];
     userGallery=[UsersAvatarGallery new];
@@ -5833,6 +5802,16 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
             [self send:key value:value];
         } else if ([key isEqual:@"assistant.fullAccessDefault"] || [key isEqual:@"assistant.removeCustom"] || [key isEqual:@"assistant.model"] || [key isEqual:@"assistant.hfInstall"]) {
             [self send:key value:value];
+        } else if ([key isEqual:@"assistant.install"]) {
+            refused=@"The installer changed. Choose Install again to review it.";
+            for (NSDictionary *provider in field(field(state,@"assistant"),@"providers")) {
+                if (![text(provider,@"id") isEqual:value] || number(provider,@"installed") ||
+                    ![text(provider,@"name") isEqual:[decision objectAtIndex:1]] ||
+                    ![text(provider,@"installCommand") isEqual:[decision objectAtIndex:2]]) continue;
+                refused=nil;
+                [self send:key value:value];
+                break;
+            }
         } else if ([key isEqual:@"assistant.usage.early_reset"]) {
             // Only what the question said is used.
             refused=usageOfferRefused(usageOffer,usage,[[NSDate date] timeIntervalSince1970]);
@@ -5853,7 +5832,7 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
         // Granting consent loses nothing. Every other request here forgets or removes something.
         NSString *key=[request objectAtIndex:0];
         [review setConstructive:[key isEqual:@"assistant.fullAccessDefault"] || [key isEqual:@"assistant.usage.early_reset"]
-            || [key isEqual:@"assistant.hfInstall"]
+            || [key isEqual:@"assistant.hfInstall"] || [key isEqual:@"assistant.install"]
             || ([key isEqual:@"assistant.model"] && [[[request lastObject] firstObject] isEqual:@"install"])];
         [review setTextScale:scale touch:[self byTouch] rightToLeft:rtl];
     }
@@ -6371,7 +6350,15 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
         return;
     }
     if ([key hasPrefix:@"assistant.install."]) {
-        [self send:@"assistant.install" value:[key substringFromIndex:18]];
+        NSString *pid=[key substringFromIndex:18];
+        for (NSDictionary *provider in field(field(state,@"assistant"),@"providers")) {
+            if (![text(provider,@"id") isEqual:pid] || ![text(provider,@"installCommand") length]) continue;
+            [self review:[NSString stringWithFormat:@"Install %@?",text(provider,@"name")]
+                  reason:@"Terminal will run the official installer for your account only."
+                 confirm:@"Install" request:[NSArray arrayWithObjects:@"assistant.install",text(provider,@"name"),
+                     text(provider,@"installCommand"),pid,nil]];
+            break;
+        }
         return;
     }
     if ([key hasPrefix:@"assistant.guide."]) {
@@ -6567,9 +6554,9 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
     }
     if ([key isEqual:@"tab"]) {
         id oldFocus=[[self window] firstResponder];
-        LMSegments *segments=[sender isKindOfClass:[LMSegments class]] ? (LMSegments *)sender : nil;
-        BOOL wasInTabs=segments && [oldFocus isKindOfClass:[NSView class]] && [(NSView *)oldFocus isDescendantOf:segments];
-        int nextTab=segments ? (int)[segments selectedIndex] : (int)[(NSPopUpButton *)sender indexOfSelectedItem];
+        LMPageTabs *segments=(LMPageTabs *)sender;
+        BOOL wasInTabs=[oldFocus isKindOfClass:[NSView class]] && [(NSView *)oldFocus isDescendantOf:segments];
+        int nextTab=(int)[segments selectedIndex];
         if (*[self tabRef]!=nextTab) [self rememberLocation];
         *[self tabRef]=nextTab;
         if (page==17) browsingHF=NO;
@@ -7251,6 +7238,16 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
         [self button:@"Capture Screen" key:@"stylus.captureRegion"],nil]];
 }
 #include "NativeShortcuts.inc"
+- (void)addPageTabs:(LMPageTabs *)tabs selected:(int)index {
+    [tabs setSelectedIndex:index];
+    [nextControls setObject:tabs forKey:@"tab"];
+    [order addObject:[tabs selectedButton]];
+    pageTabsRow=[form addRow:nil controls:[NSArray arrayWithObject:tabs]];
+    pageTabsRow->ungrouped=YES;
+    pageTabsRow->gap=LMSpace4;
+    if ([tabs isIconOnly]) [self heading:[tabs selectedTitle]];
+}
+
 - (void)inputDevices {
     NSDictionary *d=field(state,@"inputs");
     BOOL hasInputs=[field(d,@"layoutNames") count]>0;
@@ -7268,16 +7265,7 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
     [deviceTabs setSegment:3 hidden:tab!=3 && field(d,@"stick.shown") && !number(d,@"stick.shown")];
     [deviceTabs setSegment:5 hidden:tab!=5 && !number(d,@"touch.shown")];
     [deviceTabs setSegment:6 hidden:tab!=6 && !stylusShown];
-    [deviceTabs configureForWidth:560 scale:scale selected:tab];
-    [nextControls setObject:deviceTabs forKey:@"tab"];
-    if ([deviceTabs selectedButton]) [order addObject:[deviceTabs selectedButton]];
-    deviceTabsRow=[form addRow:nil controls:[NSArray arrayWithObject:deviceTabs]];
-    deviceTabsRow->ungrouped=YES;
-    deviceTabsRow->gap=LMSpace4;
-
-    NSArray *tabTitles=words(@"Keyboard|Mouse|Touchpad|Pointing Stick|Dictation|Touchscreen|Stylus");
-    if (compact || NSWidth([self bounds])<440)
-        [self heading:[tabTitles objectAtIndex:tab]];
+    [self addPageTabs:deviceTabs selected:tab];
     if (tab==2 && field(d,@"pad.present") && !number(d,@"pad.present"))
         [self help:@"No touchpad is connected. These settings apply when you connect one."];
     if (tab==3 && field(d,@"stick.present") && !number(d,@"stick.present"))
@@ -9184,17 +9172,16 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
         [cardRows addObject:row];
     }
 }
-- (void)assistantRow:(NSDictionary *)pr primary:(NSButton *)pBtn secondary:(NSButton *)sBtn {
+- (void)assistantRow:(NSDictionary *)pr primary:(NSButton *)pBtn secondary:(NSButton *)sBtn grouped:(BOOL)grouped {
     NSString *rowKey=[@"assistant.row." stringByAppendingString:text(pr,@"id")];
     AssistantAccountRow *rowView=[controls objectForKey:rowKey];
     if (![rowView isKindOfClass:[AssistantAccountRow class]])
         rowView=[[[AssistantAccountRow alloc] initWithFrame:NSZeroRect] autorelease];
     [nextControls setObject:rowView forKey:rowKey];
-    [rowView configure:pr primary:pBtn secondary:sBtn scale:scale rtl:rtl];
+    [rowView configure:pr primary:pBtn secondary:sBtn grouped:grouped scale:scale rtl:rtl];
     LMPreferenceRow *row=[form addRow:nil controls:[NSArray arrayWithObject:rowView]];
-    row->ungrouped=YES;
-    row->gap=LMSpace2;
-    [cardRows addObject:row];
+    row->ungrouped=!grouped;
+    [(grouped ? platedGroupRows : cardRows) addObject:row];
 }
 
 - (NSButton *)modelButton:(NSString *)title item:(NSDictionary *)item secondary:(BOOL)secondary {
@@ -9208,7 +9195,7 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
          primary:(NSButton *)main secondary:(NSButton *)other {
     NSDictionary *row=[NSDictionary dictionaryWithObjectsAndKeys:text(item,@"id"),@"id",text(item,@"name"),@"name",
         subtitle,@"summarySubtitle",badge,@"badge",badge,@"statusLabel",[NSNumber numberWithBool:ready],@"ready",nil];
-    [self assistantRow:row primary:main secondary:other];
+    [self assistantRow:row primary:main secondary:other grouped:NO];
 }
 - (LMDisclosureRow *)disclosureRow:(NSString *)title trailing:(NSString *)trailing
                                key:(NSString *)key expanded:(BOOL)open {
@@ -9235,6 +9222,13 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
     row->height=[disc rowHeight];
     row->gap=LMSpace2;
     return disc;
+}
+- (void)modelProgress:(NSUInteger)progress name:(NSString *)name {
+    LMProgress *bar=[controls objectForKey:@"modelProgress"];
+    if (!bar) bar=[[[LMProgress alloc] initWithFrame:NSZeroRect] autorelease];
+    [nextControls setObject:bar forKey:@"modelProgress"];
+    [bar setCompleted:progress total:100 label:name];
+    [form addRow:nil controls:[NSArray arrayWithObject:bar]]->height=LMSizeProgressHeight;
 }
 - (void)localModelRow:(NSDictionary *)model info:(NSDictionary *)info {
     BOOL available=number(info,@"available"), busy=number(info,@"busy"), companion=number(model,@"companion");
@@ -9304,13 +9298,7 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
             }
         }
     }
-    if (working) {
-        LMProgress *bar=[controls objectForKey:@"modelProgress"];
-        if (!bar) bar=[[[LMProgress alloc] initWithFrame:NSZeroRect] autorelease];
-        [nextControls setObject:bar forKey:@"modelProgress"];
-        [bar setCompleted:progress total:100 label:text(model,@"name")];
-        [form addRow:nil controls:[NSArray arrayWithObject:bar]]->height=LMSizeProgressHeight;
-    }
+    if (working) [self modelProgress:progress name:text(model,@"name")];
 }
 - (void)localPerformanceRow:(NSDictionary *)info {
     NSArray *performanceIDs=words(@"automatic|performance|balanced|battery|gpu-free");
@@ -9370,7 +9358,10 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
             if ([text(q,@"id") isEqual:chosenID]) { quant=q; break; }
         if (!quant) quant=[quants firstObject];
         if ([hfFilter isEqual:@"fit"]) {
-            if (!(singleDirect && !compat) && !(compat && quant && number(quant,@"fits"))) continue;
+            // A result stays in place while the user compares variants.
+            BOOL anyFits=NO;
+            for (NSDictionary *q in quants) if (number(q,@"fits")) { anyFits=YES; break; }
+            if (!(singleDirect && !compat) && !(compat && anyFits)) continue;
         } else if ([hfFilter isEqual:@"vision"]) {
             if (!(compat && number(repo,@"vision"))) continue;
         } else if ([hfFilter isEqual:@"tools"]) {
@@ -9384,6 +9375,8 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
             : @"Enter a search term or paste a Hugging Face repository address, then choose Search."];
         return;
     }
+    NSMutableArray *pickers=[NSMutableArray array];
+    CGFloat pickerWidth=LMLayoutNavigationMin;
     for (NSDictionary *entry in shown) {
         NSDictionary *repo=[entry objectForKey:@"repo"];
         NSDictionary *quant=[entry objectForKey:@"quant"];
@@ -9401,59 +9394,52 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
                 break;
             }
         }
-        NSString *btnTitle=(isActive || isQueued) ? @"Cancel"
-            : isInstalled ? (isMeasured ? @"Open in Assistant" : @"Optimize")
-            : number(repo,@"licenseReview") ? @"Download…" : @"Download";
-        NSString *dlKey=[@"hf.dl." stringByAppendingString:repoId];
-        NSButton *dlBtn=[self control:[SettingsObjectButton class] key:dlKey];
-        [dlBtn setTitle:btnTitle];
-        [dlBtn setToolTip:[NSString stringWithFormat:@"%@ %@",[btnTitle stringByReplacingOccurrencesOfString:@"…" withString:@""],text(repo,@"name")]];
-        [dlBtn setEnabled:compat && ([quant count]>0)];
-
-        NSMutableArray *capParts=[NSMutableArray array];
-        if (number(repo,@"vision")) [capParts addObject:@"Vision"];
-        if (number(repo,@"tools")) [capParts addObject:@"Tools"];
-        NSString *caps=[capParts count] ? [capParts componentsJoinedByString:@" & "] : @"Chat";
-        NSString *sub=compat && [quant count]
-            ? [NSString stringWithFormat:@"%@ · %@ · %@ · %@",text(quant,@"sizeText"),text(repo,@"license"),caps,repoId]
-            : [NSString stringWithFormat:@"%@ · %@",text(repo,@"license"),repoId];
-        NSString *badge=isInstalled ? @"Installed"
-            : isActive ? @"Downloading"
-            : isQueued ? @"Queued"
-            : !compat ? @"Unsupported"
-            : text(quant,@"fitLabel");
-        NSDictionary *rowDict=[NSDictionary dictionaryWithObjectsAndKeys:
-            [@"hf." stringByAppendingString:repoId],@"id",
-            text(repo,@"name"),@"name",
-            sub,@"summarySubtitle",
-            badge,@"badge",badge,@"statusLabel",
-            [NSNumber numberWithBool:isInstalled],@"ready",nil];
-        [self assistantRow:rowDict primary:dlBtn secondary:nil];
-        if (!compat) {
-            if ([text(repo,@"reason") length]) [self help:text(repo,@"reason")];
+        NSString *name=text(repo,@"name");
+        NSString *caps=number(repo,@"vision") ? (number(repo,@"tools") ? @"Vision & Tools" : @"Vision")
+            : number(repo,@"tools") ? @"Tools" : @"Chat";
+        LMPreferenceRow *header=[form addRow:name controls:nil];
+        header->groupHeader=header->bold=YES;
+        header->size=LMTypeHeadingSize;
+        [header setDetail:[NSString stringWithFormat:@"%@ · %@ · %@",repoId,text(repo,@"license"),caps]];
+        if (!compat || ![quant count]) {
+            [header setDetail:[NSString stringWithFormat:@"%@ · %@",repoId,
+                [text(repo,@"reason") length] ? text(repo,@"reason") : @"Unsupported model"]];
             continue;
         }
+
         NSArray *quants=field(repo,@"quants");
-        if ([quants count]>1) {
-            NSMutableArray *qTitles=[NSMutableArray array];
-            NSUInteger selIdx=0;
-            NSString *chosenID=text(quant,@"id");
-            for (NSUInteger i=0;i<[quants count];i++) {
-                NSDictionary *q=[quants objectAtIndex:i];
-                if ([text(q,@"id") isEqual:chosenID]) selIdx=i;
-                NSString *t=number(q,@"recommended")
-                    ? [NSString stringWithFormat:@"%@ · %@ (Recommended)",text(q,@"label"),text(q,@"sizeText")]
-                    : [NSString stringWithFormat:@"%@ · %@ · %@",text(q,@"label"),text(q,@"sizeText"),text(q,@"fitLabel")];
-                [qTitles addObject:t];
-            }
-            NSString *qKey=[@"hf.quant." stringByAppendingString:repoId];
-            NSPopUpButton *qMenu=[self choice:@"Quantization" detail:nil key:qKey items:qTitles index:(int)selIdx];
-            for (NSUInteger i=0;i<[quants count];i++)
-                [[qMenu itemAtIndex:i] setRepresentedObject:text([quants objectAtIndex:i],@"id")];
+        NSMutableArray *titles=[NSMutableArray array];
+        NSUInteger quantIndex=0;
+        for (NSDictionary *q in quants) {
+            if (q==quant) quantIndex=[titles count];
+            NSString *hint=number(q,@"recommended") ? @"Recommended" : text(q,@"fitLabel");
+            [titles addObject:[NSString stringWithFormat:@"%@ · %@",text(q,@"label"),hint]];
         }
-        NSString *fitDetail=text(quant,@"fitDetail");
-        if ([fitDetail length]) [self help:fitDetail];
+        NSPopUpButton *picker=[self choice:@"Quantization" key:[@"hf.quant." stringByAppendingString:repoId]
+                                    items:titles index:(int)quantIndex];
+        [picker setToolTip:[NSString stringWithFormat:@"Quantization for %@. Higher precision generally preserves more quality but uses more memory.",name]];
+        for (NSUInteger i=0;i<[quants count];i++)
+            [[picker itemAtIndex:i] setRepresentedObject:text([quants objectAtIndex:i],@"id")];
+        [picker setEnabled:[quants count]>1 && !isActive && !isQueued];
+        [pickers addObject:[form entryWith:picker]];
+        pickerWidth=MAX(pickerWidth,lmPrefChoiceNeed(picker,LMFont(LMTypeLabelSize*scale,NO),scale));
+
+        NSString *action=(isActive || isQueued) ? @"Cancel"
+            : isInstalled ? (isMeasured ? @"Open in Assistant" : @"Optimize") : @"Download";
+        SettingsObjectButton *button=[self control:[SettingsObjectButton class] key:[@"hf.dl." stringByAppendingString:repoId]];
+        [button setTitle:[action isEqual:@"Download"] ? [NSString stringWithFormat:@"Download %@%@",
+            text(quant,@"sizeText"),number(repo,@"licenseReview") ? @"…" : @""] : action];
+        [button setToolTip:[NSString stringWithFormat:@"%@ %@",action,name]];
+        NSUInteger progress=MIN(100,MAX(0,floor([field(localInfo,@"progress") doubleValue]*100)));
+        NSString *modelStatus=isActive ? (isInstalled ? @"Optimizing…" : [NSString stringWithFormat:@"Downloading · %@",pct(progress)])
+            : isQueued ? @"Queued" : isInstalled ? @"Installed" : text(quant,@"performance");
+        LMPreferenceRow *footer=[form addRow:text(quant,@"fitDetail") controls:[NSArray arrayWithObject:button]];
+        footer->hugControls=YES;
+        if ([modelStatus length]) [footer setDetail:modelStatus];
+        if (isActive) [self modelProgress:progress name:name];
     }
+    // Every picker steps down to its own line at the same width.
+    for (LMPreferenceRow *picker in pickers) picker->minimum=pickerWidth;
 }
 - (void)localModelsPage:(NSDictionary *)info {
     if (!info) return;
@@ -9627,10 +9613,6 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
 - (void)assistantAccountsTab {
     NSDictionary *asst=field(state,@"assistant");
 
-    NSButton *openBtn=[self button:[self shortcutHint:@"Open Assistant" command:@"assistant" fallback:@"Super+A"] key:@"assistant.open"];
-    [openBtn setToolTip:[openBtn title]];
-    [self buttons:[NSArray arrayWithObject:openBtn]];
-
     NSArray *provNames=[field(asst,@"providerNames") count]
         ? field(asst,@"providerNames")
         : words(@"Claude Code|OpenAI Codex|Google Antigravity|Grok Build|GitHub Copilot");
@@ -9641,8 +9623,13 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
     for (NSUInteger i=0;i<MIN([provList count],[provNames count]);i++)
         [[defaults itemAtIndex:i] setRepresentedObject:text([provList objectAtIndex:i],@"id")];
 
+    NSButton *openBtn=[self button:[self shortcutHint:@"Open Assistant" command:@"assistant" fallback:@"Super+A"] key:@"assistant.open"];
+    [openBtn setToolTip:[openBtn title]];
+    LMPreferenceRow *launch=[form addRow:nil controls:[NSArray arrayWithObject:openBtn]];
+    launch->hugControls=YES;
+
     [self heading:@"AI Accounts"];
-    [self help:@"Detected automatically · uses your existing subscription through official browser sign-in, with no API keys required. Install runs the agent’s own installer in Terminal for your account only."];
+    [self help:@"Sign in with your existing subscription. No API key required."];
 
     for (NSDictionary *pr in provList) {
         if ([text(pr,@"protocol") isEqual:@"inference"]) continue;
@@ -9669,7 +9656,7 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
             ? [self button:@"Remove…" key:[@"assistant.remove." stringByAppendingString:pid]]
             : nil;
 
-        [self assistantRow:pr primary:pBtn secondary:sBtn];
+        [self assistantRow:pr primary:pBtn secondary:sBtn grouped:YES];
     }
 
     if (!addingCustomAgent) {
@@ -9691,6 +9678,12 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
             [self button:@"Add Agent" key:@"assistant.saveCustom"],
             [self button:@"Cancel" key:@"assistant.toggleAddCustom"], nil]];
     }
+
+    [self heading:@"Keyboard Shortcuts"];
+    NSDictionary *map=[self shortcutMap];
+    [self row:@"Open Assistant" detail:map ? [field(map,@"assistant") firstObject] ?: @"Off" : @"Super+A"];
+    [self row:@"Open Actions" detail:map ? [field(map,@"actions") firstObject] ?: @"Off" : @"Super+/"];
+    [self row:@"Send to Assistant from Actions" detail:@"Shift+Enter"];
 }
 - (void)assistantPermissionsTab {
     NSDictionary *asst=field(state,@"assistant");
@@ -9748,6 +9741,7 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
     }
 }
 - (void)assistantConnectionsTab {
+    [self help:@"Connect Assistant to external tools and model services."];
     NSDictionary *asst=field(state,@"assistant");
     NSDictionary *mcp=field(state,@"mcp");
     BOOL mcpEnabled=number(mcp,@"enabled"), extCLIs=number(mcp,@"allowExternalCLIs");
@@ -9756,7 +9750,7 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
              key:@"mcp.allowExternalCLIs" on:extCLIs] setEnabled:mcpEnabled];
     [self buttons:[NSArray arrayWithObject:[self button:@"Copy MCP Config JSON" key:@"mcp.copyConfig"]]];
 
-    [self heading:@"External Tool Servers (MCP)"];
+    [self heading:@"Tool Servers (MCP)"];
     [self help:number(state,@"personal")
         ? @"Configure local tool servers once and share them across Assistant, coding agents and Terminal /chat."
         : @"Preview sessions keep external tool servers paused so demo turns stay isolated."];
@@ -10023,25 +10017,7 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
 }
 - (void)actionsAndAIPage {
     if (actionsTab<0 || actionsTab>ActionsUsageTab) actionsTab=0;
-    NSArray *titles=actionsTabTitles();
-    // The names are measured at this text size even while the menu stands in for them, or they could never return.
-    [actionsTabs setSegmentFont:LMFont(LMTypeLabelSize*scale,NO)];
-    LMPreferenceRow *row;
-    if (actionsTabsAsMenu) {
-        LMPreferenceChoice *menu=[self control:[LMPreferenceChoice class] key:@"tab"];
-        [menu setToolTip:@"Section"];
-        if (![[menu itemTitles] isEqual:titles]) { [menu removeAllItems]; [menu addItemsWithTitles:titles]; }
-        [menu selectItemAtIndex:actionsTab];
-        row=[form addRow:nil controls:[NSArray arrayWithObject:menu]];
-    } else {
-        [actionsTabs setSelectedIndex:actionsTab];
-        [nextControls setObject:actionsTabs forKey:@"tab"];
-        if ([actionsTabs selectedButton]) [order addObject:[actionsTabs selectedButton]];
-        row=[form addRow:nil controls:[NSArray arrayWithObject:actionsTabs]];
-        row->height=MAX(38.0,round(38.0*scale));
-    }
-    row->ungrouped=YES;
-    row->gap=LMSpace4;
+    [self addPageTabs:actionsTabs selected:actionsTab];
     switch (actionsTab) {
         case 0: [self assistantAccountsTab]; break;
         case 1: [self assistantPermissionsTab]; break;
@@ -10067,7 +10043,7 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
     if (page!=17 || actionsTab!=2 || !visibleCount) browsingHF=NO;
     if (page!=4 || browsing || !visibleCount) { [accentPanel close]; custom=nil; }
     aboutHeroRow=nil; aboutStorageRow=nil; backupsHealthRow=nil; zoneValue=nil; formatsValue=nil; reportValue=nil; computerValue=nil;
-    deviceTabsRow=nil; stickHeroRow=nil; userHeroRow=nil; userGalleryRow=nil; wallpaperHeroRow=nil; arrangementRow=nil;
+    pageTabsRow=nil; stickHeroRow=nil; userHeroRow=nil; userGalleryRow=nil; wallpaperHeroRow=nil; arrangementRow=nil;
     // A field belongs to one tab of Actions & AI and is gone while another tab shows.
     acpNameField=acpCmdField=acpArgsField=mcpSrvNameField=mcpSrvCmdField=mcpSrvArgsField=assistantCustomFolderField=hfSearchField=nil;
     [form setGrouped:YES];
@@ -10110,11 +10086,6 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
     } else {
         if (showingKeys) {
             if (!shortcutEdit) [self help:@"Choose a shortcut to change it or add an alternate. To add an app command, choose Change Shortcut in Actions."];
-        } else if (page==17 && [self shortcutMap]) {
-            NSString *combo=[[[self shortcutMap] objectForKey:@"assistant"] firstObject];
-            NSString *actions=[self shortcutHint:@"Actions" command:@"actions" fallback:@"Super+/"];
-            [self help:[NSString stringWithFormat:@"%@ Assistant in the Dock, or press Shift+Enter in %@",
-                combo ? [NSString stringWithFormat:@"Press %@ anywhere, click",combo] : @"Click",actions]];
         } else [self help:browsing ? wallpaperName([self wallpaper]) : item->hint];
         [self buildPage];
         [self placeNotes];

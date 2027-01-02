@@ -29,7 +29,7 @@ if not _RUNTIME.exists() and Path(__file__).parent == Path('/desktop'):
     _RUNTIME = Path('/opt/inference')
 
 _MIB = 1024 * 1024
-NOT_INSTALLED = 'Models can’t run on this computer yet. Open System Settings → Actions & AI → On This Device to install what they need, then try again.'
+NOT_INSTALLED = 'Models can’t run on this computer yet. Open System Settings → Actions & AI → Local AI to install what they need, then try again.'
 CONTEXT = 4096  # tokens every model and processor gets
 SPARE_MIB = 1024  # for that context and the runtime, beside the weights
 # The server fills graphics memory with layers first and leaves 768 MiB. A larger image

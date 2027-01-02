@@ -83,7 +83,7 @@ filter. It cannot apply a change.
 ## MCP over stdio
 
 In a trusted MCP client, add this stdio server. You can also import this JSON
-in **System Settings → Actions & AI → Connections → External Tool Servers (MCP)**.
+in **System Settings → Actions & AI → Connections → Tool Servers (MCP)**.
 
 ```json
 {

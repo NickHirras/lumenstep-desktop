@@ -3908,21 +3908,22 @@ class Settings:
                 q['predictedTps'] = round(fit['predicted_tps'], 1)
                 q['contextTokens'] = ctx_tokens
                 q['memoryGb'] = round(fit['need'] / 1e9, 1)
+                memory = f"Est. memory {q['memoryGb']:.1f} GB"
                 if not fit['fits_ram']:
                     q['fitLabel'] = 'Too large'
-                    q['fitDetail'] = f"Needs about {q['memoryGb']:.1f} GB of memory."
-                elif fit['fits_vram']:
+                    q['fitDetail'] = f"Too large for this computer · {memory}"
+                    continue
+                q['fitDetail'] = f"Context up to {ctx_tokens // 1024}K tokens · {memory}"
+                if fit['fits_vram']:
                     q['fitLabel'] = 'Fast · Fits VRAM'
-                    q['fitDetail'] = f"Fits in graphics memory · Up to {ctx_tokens // 1024}K context · Allow about {q['memoryGb']:.1f} GB."
-                elif fit['predicted_tps'] >= local_models._PREDICTED_FAST:
-                    q['fitLabel'] = 'Fits'
-                    q['fitDetail'] = f"~{fit['predicted_tps']:.0f} tokens/s · Up to {ctx_tokens // 1024}K context · Allow about {q['memoryGb']:.1f} GB."
+                    q['performance'] = 'Fits in graphics memory'
                 elif fit['predicted_tps'] > 0:
-                    q['fitLabel'] = 'May be slow'
-                    q['fitDetail'] = f"~{fit['predicted_tps']:.0f} tokens/s · Up to {ctx_tokens // 1024}K context · Allow about {q['memoryGb']:.1f} GB."
+                    fast = fit['predicted_tps'] >= local_models._PREDICTED_FAST
+                    q['fitLabel'] = 'Fits' if fast else 'May be slow'
+                    speed = f"~{fit['predicted_tps']:.0f} tokens/s"
+                    q['performance'] = speed if fast else f"May be slow · {speed}"
                 else:
                     q['fitLabel'] = 'Compatible'
-                    q['fitDetail'] = f"Up to {ctx_tokens // 1024}K context · Allow about {q['memoryGb']:.1f} GB."
         return rows
 
     def _hf_search(self, query: str):

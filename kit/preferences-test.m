@@ -281,5 +281,17 @@ int main(void) {
     [page fitWidth:640 minimumHeight:300 scale:1 rtl:YES];
     NSCAssert(NSMaxX([subRow->label frame])==NSMaxX([topRow->label frame])-24,@"Indented RTL label");
     NSCAssert(NSMinX([subSw frame])==NSMinX([topSw frame]),@"Indented RTL switch aligns with parent");
+    [page beginUpdates];
+    LMPreferenceRow *firstHeader=[page addRow:@"First model" controls:nil];
+    firstHeader->groupHeader=YES;
+    topRow=[page addRow:@"Variant" controls:[NSArray arrayWithObject:topSw]];
+    LMPreferenceRow *secondHeader=[page addRow:@"Second model" controls:nil];
+    secondHeader->groupHeader=YES;
+    subRow=[page addRow:@"Variant" controls:[NSArray arrayWithObject:subSw]];
+    [page endUpdates];
+    [page fitWidth:640 minimumHeight:300 scale:1 rtl:NO];
+    NSCAssert(NSMaxY(firstHeader->plateRect)==NSMinY(topRow->plateRect) &&
+        NSMaxY(secondHeader->plateRect)==NSMinY(subRow->plateRect) &&
+        NSMaxY(topRow->plateRect)+LMSpace4<=NSMinY(secondHeader->plateRect),@"Separate adjacent groups at headers");
     [pool drain]; return 0;
 }
