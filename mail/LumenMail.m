@@ -1543,6 +1543,11 @@ static void LMSetDirectLinks(BOOL direct) {
 @end
 
 @implementation LMSurface
+- (NSUserInterfaceLayoutDirection)userInterfaceLayoutDirection {
+    // Keep shared header controls and the app's mirrored columns together.
+    return [[NSUserDefaults standardUserDefaults] boolForKey:@"LumenRightToLeft"] ?
+        NSUserInterfaceLayoutDirectionRightToLeft : [super userInterfaceLayoutDirection];
+}
 - (id)initWithController:(LMMailController *)c {
     if (!(self = [super initWithFrame:NSMakeRect(0, 0, 1280, 820)])) return nil;
     controller = c;
@@ -3696,11 +3701,11 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
     CGFloat scale = MailScale();
     BOOL rtl = MailRTL(surface);
 
-    // 48px unified LumenHeader reservation:
-    // Clear leading [8, 40) AppMenu chip + x = 48 "Mail" caption (leadLimit = 104)
-    // and trailing [w - 116, w - 8) window controls + 48 drag space (trailReserve = 164).
-    // Below 380 units, drop the header actions cleanly into a 44-unit sub-bar at y = 48.
-    CGFloat leadLimit = LMHeaderLeadingInset() + 56.0; // 104
+    // Keep room for the two pane controls in a split view. Compact stacks
+    // use Back and retain their full header space for message actions.
+    CGFloat paneStart = LMHeaderLeadingInset() + 56.0;
+    BOOL split = w >= h && w >= ceil(LMLayoutListMin*scale) + ceil(LMLayoutDetailMin*scale);
+    CGFloat leadLimit = paneStart + (split ? 2*LMSizeTouchTarget + LMSizeGroupGap + LMSpace2 : 0);
     CGFloat trailReserve = LMHeaderControlsInset() + LMSizeDragMin; // 164
     CGFloat headerAvail = (w - trailReserve) - leadLimit;
     CGFloat minToolsW = (client != nil || localStore != nil) ? (3 * LMSizeControl + 2 * LMSpace2) : (2 * LMSizeControl + LMSpace2);
@@ -3723,6 +3728,11 @@ static void LMPlace(NSView *v, NSRect r, BOOL visible) {
         options.page = page = LMList;
         columns = LMSidebarColumns(surface, self, @selector(layoutAll), work, options);
     }
+    LMSidebarButtons(surface,paneStart,floor((hdrH-LMSizeTouchTarget)/2),LMSizeTouchTarget,
+                     @"Folders",@"Message List");
+    // A reader with no selection has no destination for a list fold.
+    LMBarButton *listToggle = [LMSidebarButtonGroup(surface) buttonAtIndex:1];
+    if ([listToggle isEnabled] != (selectedRow != nil)) [listToggle setEnabled:selectedRow != nil];
     sidebarRect = columns.navigation; listRect = columns.list; readerRect = columns.detail;
     showSidebar = !NSIsEmptyRect(sidebarRect);
     showList = !NSIsEmptyRect(listRect);

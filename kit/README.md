@@ -635,7 +635,7 @@ Follow [Purposeful Lifetime](../docs/hig/README.md#purposeful-lifetime) and [reg
 
 ## Lay out panes
 
-For a list, a navigation pane or both, import [LumenSidebar.inc](LumenSidebar.inc) once in the implementation that owns the layout. Add the content views first. Give the helper a stable host, an owner that outlives the host and a layout method with no arguments.
+For a list, a navigation pane or both, import [LumenSidebar.inc](LumenSidebar.inc) once in the implementation that owns the layout. Include [LumenBar.inc](LumenBar.inc) once in the app for the pane buttons. Add the content views first. Give the helper a stable host, an owner that outlives the host and a layout method with no arguments.
 
 ```objc
 - (void)sidebarShowPage:(LMPane)destination { page = destination; }
@@ -649,7 +649,7 @@ For a list, a navigation pane or both, import [LumenSidebar.inc](LumenSidebar.in
 }
 ```
 
-Call the same method on resize and after navigation. The page callback updates state before layout. Keep selection, focus, Back and editing in the app. The helper owns the dividers, handles rotation and saves deliberate changes in the app’s defaults by owner class. Use `LMSidebarSeed` before the first layout to migrate old preferences. Call `LMSidebarSuspend` for an alternate workspace such as full-screen playback. `LMSidebarToggle` drives a toolbar button. The View menu targets the key window, using Ctrl+B when free. For an existing app command, define `LM_SIDEBAR_CUSTOM_MENU` before importing and route toggle and reset yourself.
+Call the same method on resize and after navigation. The page callback updates state before layout. Keep selection, focus, Back and editing in the app. The helper owns the dividers, handles rotation and saves deliberate changes in the app’s defaults by owner class. Use `LMSidebarSeed` before the first layout to migrate old preferences. Call `LMSidebarSuspend` for an alternate workspace such as full-screen playback. `LMSidebarToggle` drives an existing toolbar button. After laying out the columns, call `LMSidebarHeaderButtons(host, @"Mail", @"Folders", @"Message List")` for a unified header or `LMSidebarButtons` at a custom position. Pass `nil` for an absent pane. Reserve the returned space and keep compact Back navigation available. The View menu targets the key window, using Ctrl+B when free. For an existing app command, define `LM_SIDEBAR_CUSTOM_MENU` before importing and route toggle and reset yourself.
 
 For a trailing history pane, create an [LMUtilityPane](LumenUtilityPane.inc) after its siblings. Implement `toggleUtilityPane:` and `utilityPaneResized:`. Use `canDockWithMinimum:scale:` and `layoutIn:minimum:expanded:scale:rtl:progress:active:` for placement. Keep a compact history command available. See [Calculator](../calculator/LMCalcViews.m). Use [LMTabSidebar](LumenTabSidebar.h) for vertical tabs with a temporary list and rail.
 
@@ -679,7 +679,7 @@ For adjustable panes, import `LumenPaneDivider.inc` in the owner's implementatio
 divider = [[[LMPaneDivider alloc] initWithOwner:self pane:LMList] autorelease];
 
 // In layout, use the physical trailing edge of the list.
-LMLayout panes = LMAdaptiveColumns(bounds, options, preferences, YES);
+LMLayout panes = LMAnimatedColumns(self, self, @selector(arrange), bounds, options, preferences, YES);
 if (preferences.listHidden && !LMSinglePage(bounds, options, YES))
     [divider placeFoldedInBounds:bounds rtl:options.rtl];
 else
@@ -688,7 +688,7 @@ else
              visible:!NSIsEmptyRect(panes.list) && !NSIsEmptyRect(panes.detail)];
 ```
 
-Implement `- (void)resizePane:(LMPane)pane by:(CGFloat)delta finished:(BOOL)finished` on the owner. On the first call, snapshot the preferences, displayed width and limits. Pass those same values and each new delta to `LMResizePane`. The divider handles direction and measures movement from the original press even when the strip moves or folds. A zero delta restores the starting state, including on cancellation. Save changes only on the final call. Keep a keyboard command for adjusting or restoring the panes. See [Notes](../notes/LNWorkspace.m) for a three-pane example.
+Implement `- (void)resizePane:(LMPane)pane by:(CGFloat)delta finished:(BOOL)finished` on the owner. On the first call, snapshot the preferences, displayed width and limits. Pass those same values and each new delta to `LMTrackPane(self, self, @selector(arrange), snapshot, pane, startWidth, delta, minimum, maximum, finished)`. Apply the returned preferences to `LMAnimatedColumns` on the same host. Use the returned origins even when negative so the full-size content slides behind the edge. Keep the layout callback safe to repeat during settling. The divider handles direction and measures movement from the original press even when the strip moves or folds. A zero delta restores the starting state, including on cancellation. Save changes only on the final call. Keep a keyboard command for adjusting or restoring the panes. See [Notes](../notes/LNWorkspace.m) for a three-pane example.
 
 ## Test and adopt incrementally
 

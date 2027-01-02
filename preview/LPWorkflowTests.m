@@ -949,7 +949,7 @@ int main(void) {
     [owner resetSidebar:nil];
     assert([owner sidebarVisible] && [owner sidebarWidth] == LMLayoutNavigationInitial);
     [owner resizePane:LMNavigation by:-180 finished:NO];
-    assert(![owner sidebarVisible]);
+    assert([owner sidebarVisible] && [owner sidebarWidth] > 0 && [owner sidebarWidth] < LMLayoutNavigationMin);
     [owner resizePane:LMNavigation by:40 finished:NO];
     assert([owner sidebarWidth] == LMLayoutNavigationInitial+40);
     [owner resizePane:LMNavigation by:0 finished:YES];

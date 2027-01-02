@@ -76,6 +76,9 @@
     assert([[(id)[self firstResponder] accessibilityLabel] containsString:@"Before Restore"]);
     NSView *history = [comparison valueForKey:@"history"];
     LMSidebarToggle(comparison);
+    NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:2];
+    while (![history isHidden] && [deadline timeIntervalSinceNow] > 0)
+        [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.01]];
     assert([history isHidden] && ![(NSView *)[self firstResponder] isHiddenOrHasHiddenAncestor]);
     LMSidebarToggle(comparison);
     assert(![history isHidden]);

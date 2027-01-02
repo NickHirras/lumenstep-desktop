@@ -99,7 +99,8 @@ history_at() {
     [[ $pixel == EEF2F7 ]]
 }
 move_grip '984 548' down '924 548' '1050 548'
-if history_at 1200 620; then exit 1; fi
+history_at 1200 620
+if history_at 1000 620; then exit 1; fi
 move_grip '924 548'
 history_at 948 620
 wtype -k Escape -s 200
@@ -109,7 +110,7 @@ history_at 1200 620
 move_grip '984 548' down '924 548' up '1500 900'
 history_at 948 620
 grim -g '336,220 928x608' calculator-wider.png
-move_grip '924 548' down '1070 548' up '1500 900'
+move_grip '924 548' down '1180 548' up '1500 900'
 if history_at 1200 620; then exit 1; fi
 grim -g '336,220 928x608' calculator-folded.png
 click 1257 548 .5
@@ -356,7 +357,7 @@ expect_copy 12.5
 move_grip '560 524' down '680 524' up '1500 900'
 history_at 632 620
 grim calculator-large-rtl.png
-move_grip '680 524' down '490 524' up '1500 900'
+move_grip '680 524' down '175 524' up '1500 900'
 if history_at 300 620; then exit 1; fi
 move_grip '6 524' down '110 524' up '1500 900'
 history_at 632 620

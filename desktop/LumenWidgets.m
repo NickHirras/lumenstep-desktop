@@ -5220,7 +5220,7 @@ static NSInteger wCompareHeaderButtons(id a, id b, void *ctx) {
         NSString *action = single ? (showList ? @"Preview Widget" : @"Back to Widgets")
                                   : (showList ? @"Hide Widget List" : @"Show Widget List");
         [browseToggle configure:action label:single ? action : @"" selected:!single && showList palette:pal];
-        [browseToggle setIcon:single ? (showList ? LMIconForward : LMIconBack) : LMIconList];
+        [browseToggle setIcon:single ? (showList ? LMIconForward : LMIconBack) : LMIconSidebarLeading];
         CGFloat toggleW = [browseToggle fittingSize].width;
         CGFloat lead = toggleW + LMSpace2;
         CGFloat segMinW = [browseCategorySegments minimumSingleLineWidth];

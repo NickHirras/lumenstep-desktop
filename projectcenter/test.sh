@@ -34,7 +34,7 @@ pass "Welcome copies and opens the sample"
 # Drag past the minimum, then restore from the toolbar. Compare a strip of the file
 # tree, away from the divider, pointer, editor caret and the window controls.
 shot navigator
-for step in "408 500" down "265 500" up; do echo "$step" >&3; sleep .12; done
+for step in "408 500" down "220 500" up; do echo "$step" >&3; sleep .12; done
 shot navigator-folded
 click 398 132
 shot navigator-restored 1

@@ -1060,6 +1060,7 @@ typedef enum { PreviousPeriod, NextPeriod, GoToday, NewEvent } AgendaAction;
 #endif
     NSMenuItem *trashMenu, *inspectorMenuItem;
     CGFloat side, toolbarBottom;
+    NSRect sidebarFrame;
     BOOL forwardToCalendars;
     LMPane sidebarPage;
     NSRect detailPane, fullDetail, dockedDetail;
@@ -3253,8 +3254,8 @@ static NSString *const SideSettings=@"settings", *const SideRetry=@"retry";
 
     // Sidebar + selected-event action drawer transition (LMSpringSpatialDefault)
     CGFloat topBar=compact?([self statusY]+LMSizeRow):toolbarBottom;
-    CGFloat sideX=compact?0:(rtl?width-side:0);
-    CGFloat sideW=compact?width:(side-1);
+    CGFloat sideX=compact?0:NSMinX(sidebarFrame);
+    CGFloat sideW=compact?width:(NSWidth(sidebarFrame)-LMStrokeRule);
     CGFloat drawerH=48;
     BOOL wantActionDrawer=(selectedEvent!=nil);
     if (!wantActionDrawer && actionDrawerOpen) {
@@ -3338,7 +3339,8 @@ static NSString *const SideSettings=@"settings", *const SideRetry=@"retry";
             .detailMin=gridMin,.rtl=rtl,.page=sidebarPage};
         pageSwitch=LMSinglePage(bounds,options,YES);
         LMLayout panes=LMSidebarColumns(self,self,@selector(layoutControls),work,options);
-        side=NSWidth(panes.navigation);
+        sidebarFrame=panes.navigation;
+        side=NSWidth(NSIntersectionRect(work,sidebarFrame));
         fullDetail=panes.detail;
         if (!NSIsEmptyRect(fullDetail)) {
             fullDetail.origin.y=0;
@@ -3356,7 +3358,9 @@ static NSString *const SideSettings=@"settings", *const SideRetry=@"retry";
         .detailMin=gridMin,.inspector=YES,.rtl=rtl });
     dockedDetail=!compact && openPanes.inspectorMode==LMInspectorDocked ? openPanes.detail : NSZeroRect;
 
+    CGFloat paneEnd=LMSidebarHeaderButtons(self,@"Calendar",@"Calendars",nil);
     CGFloat leadStart=compact?(LMHeaderLeadingInset()+92):MAX(side+16,LMHeaderLeadingInset()+92);
+    leadStart=MAX(leadStart,paneEnd);
     CGFloat trailEnd=width-(LMHeaderControlsInset()+LMSizeDragMin);
     BOOL wideNew=(trailEnd-leadStart)>=668;
     CGFloat newW=wideNew?124:LMSizeTarget;

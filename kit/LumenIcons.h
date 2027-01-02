@@ -20,7 +20,7 @@ typedef enum {
     LMIconMail, LMIconPhone, LMIconBuilding, LMIconEdit,
     LMIconCalendar, LMIconSend, LMIconTag, LMIconUpdates, LMIconChip,
     LMIconTerminal, LMIconArrowBack, LMIconArrowForward,
-    LMIconSparkles, LMIconShield, LMIconBolt, LMIconPlug, LMIconGauge
+    LMIconSparkles, LMIconShield, LMIconBolt, LMIconPlug, LMIconGauge, LMIconSidebarLeading
 } LMIcon;
 
 static inline NSBezierPath *LMIconPath(LMIcon icon, NSRect rect, BOOL rtl) {
@@ -75,6 +75,9 @@ static inline NSBezierPath *LMIconPath(LMIcon icon, NSRect rect, BOOL rtl) {
             LM_OVAL(3,3,10.5,10.5); LM_MOVE(12,12); LM_LINE(17,17); break;
         case LMIconPlus:
             LM_MOVE(10,4); LM_LINE(10,16); LM_MOVE(4,10); LM_LINE(16,10); break;
+        case LMIconSidebarLeading:
+            rtl = !rtl;
+            /* fall through */
         case LMIconSidebarTrailing:
             LM_BOX(2,3,16,14,2); LM_MOVE(12,3); LM_LINE(12,17); break;
         case LMIconClose:
@@ -275,7 +278,7 @@ static inline NSBezierPath *LMIconPath(LMIcon icon, NSRect rect, BOOL rtl) {
 #undef LM_CURVE
     BOOL mirror = rtl && (icon == LMIconBack || icon == LMIconForward ||
         icon == LMIconArrowBack || icon == LMIconArrowForward ||
-        icon == LMIconChevron || icon == LMIconSidebarTrailing || icon == LMIconList ||
+        icon == LMIconChevron || icon == LMIconSidebarLeading || icon == LMIconSidebarTrailing || icon == LMIconList ||
         icon == LMIconSliders || icon == LMIconSend);
     CGFloat scale = MIN(NSWidth(rect),NSHeight(rect)) / LMSizeIcon;
     NSAffineTransform *transform = [NSAffineTransform transform];
@@ -319,7 +322,7 @@ static inline void LMDrawAnimatedIcon(LMIcon icon, NSRect rect, NSColor *ink,
     CGFloat strokeW = LMStrokeIcon * scale;
     BOOL mirror = rtl && (icon == LMIconBack || icon == LMIconForward ||
         icon == LMIconArrowBack || icon == LMIconArrowForward ||
-        icon == LMIconChevron || icon == LMIconSidebarTrailing || icon == LMIconList ||
+        icon == LMIconChevron || icon == LMIconSidebarLeading || icon == LMIconSidebarTrailing || icon == LMIconList ||
         icon == LMIconSliders || icon == LMIconSend);
 
     [NSGraphicsContext saveGraphicsState];
@@ -383,7 +386,8 @@ static inline void LMDrawAnimatedIcon(LMIcon icon, NSRect rect, NSColor *ink,
         [star transformUsingAffineTransform:lmIconTransform(rect, NO, u * (M_PI * 0.5))];
         [ink setFill];
         [star fill];
-    } else if (icon == LMIconSidebarTrailing) {
+    } else if (icon == LMIconSidebarTrailing || icon == LMIconSidebarLeading) {
+        if (icon == LMIconSidebarLeading) mirror = !mirror;
         double u = MAX(-0.15, MIN(1.18, stateProgress));
         double c = lmClamp01(u);
         CGFloat divX = 12.0 - 2.2 * u;

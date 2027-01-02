@@ -1121,6 +1121,7 @@ static NSArray *ImageTypes(void) {
         LMColumnOptions opts = {.hasList=split, .page=detailPage ? LMDetail : LMList,
             .listWidth=LMLayoutListMin, .rtl=LMViewIsRTL(surface)};
         LMLayout panes = LMSidebarColumns(surface,self,@selector(layout),area,opts);
+        LMSidebarHeaderButtons(surface,AppTitle,nil,inset ? @"Machines" : nil);
         [sidebar setHidden:NSWidth(panes.list)==0];
         [detailsScroll setHidden:NSWidth(panes.detail)==0];
         if (NSWidth(panes.list)>0) {

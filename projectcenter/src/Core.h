@@ -193,13 +193,14 @@ typedef enum { PhaseIdle, PhaseBuilding, PhaseCleaning, PhaseRunning, PhaseDebug
     LMPaneDivider *sidebarDivider;
     LMBarButton *sidebarButton;
     LMPanePreferences sidebarState, sidebarStart;
-    CGFloat sidebarWidth, sidebarStartWidth;
+    CGFloat sidebarWidth, sidebarStartWidth, sidebarExtent;
+    BOOL sidebarShown;
     BOOL sidebarDragging, sidebarTemporary;
     LPCTabs *tabs;
     NSView *findClip, *panelClip;
     LPCFindBar *findBar;
     LPCPanel *panel;
-    LMDisclosure *findReveal, *panelReveal, *sidebarReveal;
+    LMDisclosure *findReveal, *panelReveal;
     NSMutableArray *files;          // open editor paths, in tab order
     NSMutableArray *issues;
     NSArray *matches, *symbols;

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 #pragma once
 #import "LumenReader.h"
+#import "LumenBar.inc"
 #import "LumenSidebar.inc"
 #import "LumenSelection.h"
 #import "LumenScroll.inc"
@@ -87,6 +88,9 @@ static LMScrollView *LMReaderScroll(NSView *owner, NSView *document) {
 }
 
 @implementation LMReader
+- (NSUserInterfaceLayoutDirection)userInterfaceLayoutDirection {
+    return rtl ? NSUserInterfaceLayoutDirectionRightToLeft : [super userInterfaceLayoutDirection];
+}
 - (BOOL)isFlipped { return YES; }
 - (NSTableView *)listView { return list; }
 - (NSTextView *)textView { return text; }
@@ -304,11 +308,16 @@ static LMScrollView *LMReaderScroll(NSView *owner, NSView *document) {
     NSRect left = layout.list, right = layout.detail;
     BOOL compact = NSIsEmptyRect(left), hideReader = NSIsEmptyRect(right);
     CGFloat pad = LMPageInset(NSWidth([self bounds]));
-    CGFloat line = ceil(LMTypeHeadingHeight * scale), top = pad + line + LMSpace3;
+    CGFloat line = ceil(LMTypeHeadingHeight * scale);
+    CGFloat paneY = pad + floor((line-LMSizeTouchTarget)/2);
+    CGFloat pane = LMSidebarButtons(self,pad,paneY,LMSizeTouchTarget,nil,@"List");
+    CGFloat top = pad + line + LMSpace3;
+    CGFloat lead = pane ? pane+LMSpace2 : 0;
     if (!compact) {
         left.size.width -= LMStrokeRule;
         if (rtl) left.origin.x += LMStrokeRule;
-        [heading setFrame:NSMakeRect(NSMinX(left)+pad, pad, MAX(1,NSWidth(left)-2*pad), line)];
+        [heading setFrame:LMLogicalRect(left,NSMakeRect(NSMinX(left)+pad+lead,pad,
+                                                      MAX(1,NSWidth(left)-2*pad-lead), line),rtl)];
         [collection setFrame:NSMakeRect(NSMinX(left), top, NSWidth(left), MAX(1,NSHeight(left)-top))];
         CGFloat width = [collection contentSize].width;
         [[[list tableColumns] firstObject] setWidth:width];
@@ -321,7 +330,7 @@ static LMScrollView *LMReaderScroll(NSView *owner, NSView *document) {
         if (compact) {
             CGFloat h = MAX(LMSizeControl, ceil(LMTypeActionHeight * scale)+LMSpace3);
             CGFloat w = MIN(width, ceil([[back cell] cellSize].width) + 2*LMSpace3);
-            [back setFrame:NSMakeRect(rtl ? x+width-w : x, y, w, h)];
+            [back setFrame:NSMakeRect(rtl ? x+width-w-lead : x+lead, y, MIN(w,width-lead), h)];
             y += h + LMSpace3;
         }
         CGFloat needed = ceil([[title cell] cellSizeForBounds:NSMakeRect(0,0,width,CGFLOAT_MAX)].height);

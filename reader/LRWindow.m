@@ -1192,7 +1192,7 @@ static NSString *lrFullDateString(NSDate *date) {
     focus = [self button:@"Focus" action:@selector(toggleReadingMode:)];
     more = [self button:@"More" action:@selector(showMore:)];
     toggleSidebar = [self button:@"Toggle Sidebar" action:@selector(toggleSidebar:)];
-    [toggleSidebar setIcon:LMIconColumns];
+    [toggleSidebar setIcon:LMIconSidebarLeading];
     folders = [self button:@"Folders" action:@selector(navigateBack:)];
     back = [self button:@"Articles" action:@selector(navigateBack:)];
     importButton = [self buttonIn:navPane title:@"Import…" action:@selector(importOPMLAction:)];

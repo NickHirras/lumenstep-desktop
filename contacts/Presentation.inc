@@ -741,7 +741,8 @@
     // and trailing reservation LMHeaderControlsInset() + LMSizeDragMin = 164.
     CGFloat barY = stacked ? (LMSizeHeader + LMSpace2) : floor((LMSizeHeader - ctrlH) / 2.0);
     CGFloat trailingReserve = (!stacked && hasHeader) ? (LMHeaderControlsInset() + LMSizeDragMin) : LMSpace4;
-    CGFloat leadingMin = !stacked ? (LMHeaderLeadingInset() + 84) : LMSpace3;
+    CGFloat paneEnd = LMSidebarHeaderButtons(self,@"Contacts",@"Groups",@"Contact List");
+    CGFloat leadingMin = !stacked ? MAX(paneEnd, LMHeaderLeadingInset() + 84) : LMSpace3;
     CGFloat rightCursor = width - trailingReserve;
 
     BOOL showBack = !editing && !merging && !(nav && rows);
@@ -782,7 +783,7 @@
                 listTop = searchRowY + ctrlH + 54;
             }
         } else {
-            CGFloat sLead = nav ? (SidebarWidth + 12) : MAX(leadingMin + (showBack ? ceil(88 * scale) + LMSpace2 : 0), LMSpace3);
+            CGFloat sLead = nav ? MAX(leadingMin, width - dw - lw + 12) : MAX(leadingMin + (showBack ? ceil(88 * scale) + LMSpace2 : 0), LMSpace3);
             CGFloat sWidth = nav ? (lw - 24) : MIN(260, MAX(120, lw - sLead - 12));
             searchLogical = NSMakeRect(sLead, barY, MAX(96, sWidth), ctrlH);
             listTop = workTop + 54; // 48 + 54 = 102

@@ -725,7 +725,7 @@ typedef enum {
 
     work = compact ? body : split.work;
     pane = compact ? body : split.pane;
-    BOOL moves = compact ? showingMoves : [movesPane isOpen];
+    BOOL moves = compact ? showingMoves : [movesPane isOpen] || NSWidth(split.work)<NSWidth(body);
     [historyScroll setHidden:!moves];
     [boardView setHidden:compact && showingMoves];
 

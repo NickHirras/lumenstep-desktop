@@ -1280,8 +1280,9 @@ static NSString *LNFavoriteTitle(NSDictionary *item) {
         maxWidth = NSWidth([self bounds])-o.detailMin-NSWidth(nav ? columns.list : columns.navigation);
     }
     CGFloat limit = nav ? LMLayoutNavigationMax : LMLayoutListMax;
-    panes = LMResizePane(dragStart,pane,startWidth,delta,nav ? o.navigationMin : o.listMin,MIN(maxWidth,limit));
-    if (finished) { resizing=NO; [self savePanes]; }
+    panes = LMTrackPane(self,self,@selector(arrange),dragStart,pane,startWidth,delta,
+        nav ? o.navigationMin : o.listMin,MIN(maxWidth,limit),finished);
+    if (finished) { resizing=NO; if (delta) [self savePanes]; }
     [self arrange];
 }
 - (void)resetSidebar {
@@ -1401,8 +1402,8 @@ static NSString *LNFavoriteTitle(NSDictionary *item) {
     if (!focused) {
         BOOL reveal = panes.navigationHidden || panes.listHidden;
         NSString *label = compact ? @"Back to notes" : reveal ? @"Show Sidebar" : @"Hide Sidebar";
-        [back configure:label label:compact ? @"Notes" : @"" selected:NO palette:LMPaletteCurrent()];
-        [back setIcon:compact ? LMIconBack : LMIconList];
+        [back configure:label label:compact ? @"Notes" : @"" selected:!compact && !reveal palette:LMPaletteCurrent()];
+        [back setIcon:compact ? LMIconBack : LMIconSidebarLeading];
         [back setToolTip:[label stringByAppendingString:@" (Ctrl+B)"]];
         CGFloat bw = MAX(h,[back fittingSize].width);
         if (compact && end-x-bw < LMSizeTabHeaderMin*scale+reserved) { [back setTitle:@""]; bw=h; }
@@ -1504,7 +1505,7 @@ static NSString *LNFavoriteTitle(NSDictionary *item) {
     BOOL rtl = LMViewIsRTL(self);
     LMColumnOptions options = [self columnOptions];
     NSRect bounds = [self bounds];
-    columns = LMAdaptiveColumns(bounds,options,panes,YES);
+    columns = LMAnimatedColumns(self,self,@selector(arrange),bounds,options,panes,YES);
     BOOL split = !focused && ![self singlePage];
     BOOL canRestoreNav = split && !panes.listHidden && panes.navigationHidden &&
         NSWidth(bounds)>=options.navigationMin+options.listMin+options.detailMin;

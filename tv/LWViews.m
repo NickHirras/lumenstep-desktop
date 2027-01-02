@@ -3961,7 +3961,7 @@ static const CGFloat kLWRecordingRowHeight = 56.0;
 
     // Toolbar controls
     root->sidebarBtn = [[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
-    [root->sidebarBtn setIcon:LMIconColumns];
+    [root->sidebarBtn setIcon:LMIconSidebarLeading];
     [root->sidebarBtn setTarget:self];
     [root->sidebarBtn setAction:@selector(toggleSidebar:)];
     [root addSubview:root->sidebarBtn];

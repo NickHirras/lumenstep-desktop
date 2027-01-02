@@ -4674,25 +4674,29 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
     CGFloat arrows=2*LMSizeTarget+LMSpace1;
     CGFloat left=NSMinX(header)+LMSpace3, w=NSWidth(header)-LMSpace6;
     NSFont *labelFont=LMFont(LMTypeCaptionSize*scale,YES);
-    CGFloat labelWidth=w-arrows-LMSpace2;
+    CGFloat paneSize=[self byTouch] ? LMSizeTouchTarget : LMSizeTarget;
+    CGFloat paneWidth=LMSidebarButtons(self,rtl ? NSWidth(bounds)-NSMaxX(header)+LMSpace3 : left,
+                                      LMSpace1,paneSize,@"Sidebar",nil);
+    CGFloat paneLead=paneWidth ? paneWidth+LMSpace1 : 0;
+    CGFloat labelWidth=w-arrows-LMSpace2-paneLead;
     [back setFont:LMFont(LMTypeLabelSize*scale,NO)];
     CGFloat needed=hideNav ? lmPrefButtonWidth(back,[back font],scale) : ceil([labelFont widthOfString:[caption stringValue]]);
     BOOL beside=needed<=labelWidth;
-    CGFloat rowHeight=beside ? MAX(LMSizeTarget,hideNav ? target : line) : LMSizeTarget;
+    CGFloat rowHeight=beside ? MAX(paneSize,hideNav ? target : line) : paneSize;
     CGFloat buttonX=left+w-arrows, buttonY=LMSpace1+floor((rowHeight-LMSizeTarget)/2);
     [historyBackButton setFrame:LMLogicalRect(header,NSMakeRect(buttonX,buttonY,LMSizeTarget,LMSizeTarget),rtl)];
     [historyForwardButton setFrame:LMLogicalRect(header,NSMakeRect(buttonX+LMSizeTarget+LMSpace1,buttonY,LMSizeTarget,LMSizeTarget),rtl)];
     CGFloat labelY=LMSpace1+(beside ? floor((rowHeight-(hideNav ? target : line))/2) : rowHeight+LMSpace1);
     CGFloat top=0;
     if (hideNav) {
-        [back setFrame:LMLogicalRect(header,NSMakeRect(left,labelY,MIN(needed,w),target),rtl)];
-        top=NSMaxY([back frame]);
+        [back setFrame:LMLogicalRect(header,NSMakeRect(left+(beside ? paneLead : 0),labelY,MIN(needed,w),target),rtl)];
+        top=MAX(NSMaxY([back frame]),LMSpace1+rowHeight);
     } else {
         NSRect n=layout.navigation;
-        [caption setFrame:LMLogicalRect(n,NSMakeRect(left,labelY,beside ? labelWidth : w,line),rtl)];
+        [caption setFrame:LMLogicalRect(n,NSMakeRect(left+(beside ? paneLead : 0),labelY,beside ? labelWidth : w,line),rtl)];
         [caption setFont:labelFont];
         [caption setTextColor:LMColorInk()];
-        CGFloat searchY=MAX(NSMaxY([caption frame]),NSMaxY([historyBackButton frame]))+LMSpace1;
+        CGFloat searchY=MAX(NSMaxY([caption frame]),LMSpace1+rowHeight)+LMSpace1;
         [search setFrame:NSMakeRect(left,searchY,w,target)];
         [search setFont:LMFont(LMTypeLabelSize*scale,NO)];
         CGFloat start=NSMaxY([search frame])+LMSpace2;
@@ -5328,6 +5332,8 @@ static NSDictionary *backupsSheetTestInfo(NSWindow *window);
     if (LMNavigationKey(event)) return NO;
     if (key=='\t' || key==25) {
         NSMutableArray *chain=[NSMutableArray array];
+        LMButtonGroup *buttons=LMSidebarButtonGroup(self);
+        if (buttons && ![buttons isHidden]) [chain addObject:[buttons buttonAtIndex:0]];
         if ([historyBackButton isEnabled]) [chain addObject:historyBackButton];
         if ([historyForwardButton isEnabled]) [chain addObject:historyForwardButton];
         if (![search isHidden]) { [chain addObject:search]; if (visibleCount) [chain addObject:list]; }

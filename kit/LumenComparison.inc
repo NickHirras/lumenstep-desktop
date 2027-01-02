@@ -520,6 +520,7 @@ static BOOL LMRevisionDiff(NSString *before, NSString *after, NSMutableArray *re
     BOOL stacked = LMSinglePage(area,opts,NO) || h>w;
     if (stacked && !rowsHidden) opts.page=LMNavigation;
     LMLayout layout = LMSidebarColumns(self,self,@selector(layoutSidebar),area,opts);
+    LMSidebarButtons(self,LMSpace2,(LMSizeHeader-LMSizeTouchTarget)/2,LMSizeTouchTarget,@"Versions",nil);
     NSRect nav = layout.navigation, work = layout.detail;
     CGFloat rowHeight = LMTypeLabelHeight+LMTypeCaptionHeight+2*LMSpace2;
     if (stacked || NSIsEmptyRect(nav) || ![versions count]) {
@@ -533,7 +534,7 @@ static BOOL LMRevisionDiff(NSString *before, NSString *after, NSMutableArray *re
         nav.size.height -= LMSizeTouchTarget;
     }
     if (!stacked) rowsHidden = NO;
-    BOOL hide = ![versions count] || (stacked ? rowsHidden : LMSidebarPreferences(self).navigationHidden);
+    BOOL hide = ![versions count] || (stacked ? rowsHidden : NSIsEmptyRect(layout.navigation));
     if (hide) {
         work = NSMakeRect(0,top,w,bottom-top);
         if ([[self window] firstResponder] == [self selection]) [[self window] makeFirstResponder:done];
@@ -576,8 +577,10 @@ static BOOL LMRevisionDiff(NSString *before, NSString *after, NSMutableArray *re
     NSRect box = [self bounds];
     CGFloat w = NSWidth(box), h = NSHeight(box);
     [LMRawColor(p.windowBg) set]; NSRectFill(box);
-    CGFloat x = rtl ? NSMaxX([clear frame])+LMSpace2 : LMSpace4;
-    CGFloat width = w-x-(rtl ? LMSpace4 : w-NSMinX([clear frame])+LMSpace1);
+    LMButtonGroup *buttons = LMSidebarButtonGroup(self);
+    CGFloat leading = LMSpace4 + (buttons && ![buttons isHidden] ? NSWidth([buttons frame]) : 0);
+    CGFloat x = rtl ? NSMaxX([clear frame])+LMSpace2 : leading;
+    CGFloat width = w-x-(rtl ? leading : w-NSMinX([clear frame])+LMSpace1);
     NSString *title = w < LMSizeSheet ? @"Version History" :
         [NSString stringWithFormat:@"Version History · %@",documentTitle];
     LMLabel(title,x,LMSpace1,width,LMTypeHeadingSize,YES,p.ink);

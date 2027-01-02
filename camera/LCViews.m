@@ -1043,6 +1043,8 @@ static const CGFloat LCInspectorTextTop = 652;
     // and LMHeaderControlsInset() + LMSizeDragMin (164) on right.
     BOOL hasHeader = (LMHeaderClass() != Nil);
     CGFloat hLead = hasHeader ? (LMHeaderLeadingInset() + 84) : LMSpace3;
+    CGFloat paneEnd = LMSidebarHeaderButtons(surface,@"Camera",@"Sources",nil);
+    hLead = MAX(hLead,paneEnd);
     CGFloat hTrail = hasHeader ? (LMHeaderControlsInset() + LMSizeDragMin) : LMSpace3;
     CGFloat hAvail = width - hLead - hTrail;
     BOOL show = NSWidth(detailRect) > 0;

@@ -219,6 +219,31 @@ assert sum(a != b for a, b in zip(original, folded)) > 1000
 stroke([(176, 524, 55)])
 restored = capture_strip()
 assert sum(a != b for a, b in zip(original, restored)) < 100
+# An ordinary tap on the expanded divider must do nothing. Both the
+# touchscreen and tablet can start there without handing a drag to paper.
+for kind in ("down", "up"):
+    send(kind, 714, 524, 2)
+assert sum(a != b for a, b in zip(original, capture_strip())) < 100
+stroke([(714, 524, 55)])
+assert sum(a != b for a, b in zip(original, capture_strip())) < 100
+# A compositor cancellation while the pane is partly closed restores it.
+send("down", 714, 524, 5)
+send("move", 565, 524, 5)
+time.sleep(.15)
+subprocess.run(["grim", "/out/pane-touch.png"], check=True)
+moving = library_strip(cairo.ImageSurface.create_from_png("/out/pane-touch.png"))
+for end in (original, folded):
+    assert sum(a != b for a, b in zip(end, moving)) > 1000
+send("cancel", 565, 524, 5)
+assert sum(a != b for a, b in zip(original, capture_strip())) < 100
+send("down", 714, 524, 3)
+for x in range(704, 513, -10):
+    send("move", x, 524, 3)
+send("up", 514, 524, 3)
+assert sum(a != b for a, b in zip(original, capture_strip())) > 1000
+for kind in ("down", "up"):
+    send(kind, 176, 524, 4)
+assert sum(a != b for a, b in zip(original, capture_strip())) < 100
 assert sorted(saved(2), key=lambda o: o["id"]) == sorted(both, key=lambda o: o["id"])
 # Choose Fountain Pen, Broad and Ocean on the actual ink sheet. Each
 # contact with the palette must stay out of the stored pen samples.

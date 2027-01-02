@@ -13,10 +13,11 @@
 @interface NSView (LCGripTouch)
 - (void)lumenTouchDown:(int)tid point:(NSPoint)p time:(NSTimeInterval)time;
 - (void)lumenTouchMoved:(int)tid point:(NSPoint)p time:(NSTimeInterval)time;
+- (void)lumenTouchUp:(int)tid point:(NSPoint)p time:(NSTimeInterval)time;
 - (void)lumenTouchCancelled;
 @end
 
-static NSEvent *mouseEvent(NSEventType type, NSWindow *win, NSView *view, NSPoint viewPt) {
+static NSEvent *mouseClicks(NSEventType type, NSWindow *win, NSView *view, NSPoint viewPt, NSInteger clicks) {
     NSPoint winPt = [view convertPoint:viewPt toView:nil];
     return [NSEvent mouseEventWithType:type
                               location:winPt
@@ -25,8 +26,12 @@ static NSEvent *mouseEvent(NSEventType type, NSWindow *win, NSView *view, NSPoin
                           windowNumber:[win windowNumber]
                                context:nil
                            eventNumber:1
-                            clickCount:1
+                            clickCount:clicks
                               pressure:1.0];
+}
+
+static NSEvent *mouseEvent(NSEventType type, NSWindow *win, NSView *view, NSPoint viewPt) {
+    return mouseClicks(type, win, view, viewPt, 1);
 }
 
 static void clickSquare(LCBoardView *bv, int sq) {
@@ -96,11 +101,13 @@ int main(int argc, const char *argv[]) {
     NSPoint fold = NSMakePoint(press.x + 80, press.y);
     [grip mouseDown:mouseEvent(NSLeftMouseDown, win, surface, press)];
     [grip mouseDragged:mouseEvent(NSLeftMouseDragged, win, surface, fold)];
-    assert([[c moveListView] isHiddenOrHasHiddenAncestor]);
+    assert(![[c moveListView] isHiddenOrHasHiddenAncestor]);
+    assert(NSMidX([grip frame]) > press.x && NSMidX([grip frame]) < fold.x);
     [grip mouseDragged:mouseEvent(NSLeftMouseDragged, win, surface, wider)];
     assert(![[c moveListView] isHiddenOrHasHiddenAncestor] && NSMidX([grip frame]) == wider.x);
     [grip mouseUp:mouseEvent(NSLeftMouseUp, win, surface, wider)];
-    [c toggleMovesPane:nil];
+    [grip mouseDown:mouseClicks(NSLeftMouseDown, win, surface, wider, 2)];
+    [grip mouseUp:mouseClicks(NSLeftMouseUp, win, surface, wider, 2)];
     assert([[c moveListView] isHiddenOrHasHiddenAncestor] && ![grip isHidden]);
     [win setContentSize:NSMakeSize(760, 860)];
     assert([grip isHidden] && ![[c boardView] isHidden]);
@@ -109,7 +116,9 @@ int main(int argc, const char *argv[]) {
     [c toggleMovesPane:nil];
     [win setContentSize:NSMakeSize(1040, 720)];
     assert([[c moveListView] isHiddenOrHasHiddenAncestor]);
-    [c toggleMovesPane:nil];
+    NSPoint edge = NSMakePoint(NSMidX([grip bounds]), NSMidY([grip bounds]));
+    [grip lumenTouchDown:2 point:edge time:LMMotionNow()];
+    [grip lumenTouchUp:2 point:edge time:LMMotionNow()];
     assert(NSMidX([grip frame]) == wider.x);
     [c resetMovesPane:nil];
     assert(NSMidX([grip frame]) == press.x);
@@ -118,7 +127,8 @@ int main(int argc, const char *argv[]) {
     [win makeFirstResponder:[c moveListView]];
     [grip lumenTouchDown:1 point:[grip convertPoint:press fromView:surface] time:LMMotionNow()];
     [grip lumenTouchMoved:1 point:[grip convertPoint:fold fromView:surface] time:LMMotionNow()];
-    assert([[c moveListView] isHiddenOrHasHiddenAncestor]);
+    assert(![[c moveListView] isHiddenOrHasHiddenAncestor]);
+    assert(NSMidX([grip frame]) > press.x && NSMidX([grip frame]) < fold.x);
     [grip lumenTouchCancelled];
     assert(NSMidX([grip frame]) == press.x && [win firstResponder] == [c moveListView]);
     [win makeFirstResponder:[c boardView]];

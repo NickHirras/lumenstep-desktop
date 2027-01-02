@@ -2474,6 +2474,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
         .navigationMin = ceil(LMLayoutNavigationMin * scale)
     };
     LMLayout layout = LMSidebarColumns(surface,self,@selector(layoutMainWindow),work,options);
+    CGFloat paneEnd = hasDesktopHeader ? LMSidebarHeaderButtons(surface,@"Store",@"Sidebar",nil) : 0;
     BOOL compact = NSIsEmptyRect(layout.navigation) || NSIsEmptyRect(layout.detail);
     if (!compact) showNavigation = NO;
     BOOL navOnly = NSIsEmptyRect(layout.detail);
@@ -2497,6 +2498,7 @@ static NSString *StoreDecodeLocalPath(NSString *entry) {
     CGFloat y = integratedHeader ? floor((LMSizeHeader - buttonH) / 2.0) : (header + LMSpace3);
     if (integratedHeader) {
         CGFloat minLead = compact ? (LMHeaderLeadingInset() + 68) : inset;
+        minLead = MAX(minLead, paneEnd - (w - detailW));
         x = detailX + minLead;
         width = MAX(1, detailW - minLead - trailingHeaderReserve);
     }

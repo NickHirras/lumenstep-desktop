@@ -557,8 +557,8 @@ def exercise():
     # A folded divider leaves a grip at the leading edge of the next pane.
     drag(wide, 'Resize navigation pane', -180)
     collapsed = layout(False, True, True, 1260)
-    assert collapsed['Resize navigation pane'][0] == 0
-    drag(collapsed, 'Resize navigation pane', 240)
+    assert collapsed['Show navigation pane'][0] == 0
+    drag(collapsed, 'Show navigation pane', 240)
     wide = layout(True, True, True, 1260)
     assert wide['Note canvas'][0] > frame[0]
     tap(wide, 'Hide Sidebar (Ctrl+B)')
@@ -603,8 +603,8 @@ def exercise():
     assert 'Back to notes (Ctrl+B)' in layout(False, False, True, 900)
     size(1440, 900)
     folded = layout(False, False, True, 1440)
-    assert folded['Resize list pane'][0] == 0
-    drag(folded, 'Resize list pane', 180)
+    assert folded['Show list pane'][0] == 0
+    drag(folded, 'Show list pane', 180)
     restored = layout(True, True, True, 1440)
     assert restored['Note canvas'][0] == chosen
     # Tiling also folds panes in landscape, without changing the chosen widths.

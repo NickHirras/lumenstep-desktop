@@ -1049,6 +1049,7 @@ static inline FilesViewMode viewModeForSegmentIndex(NSInteger idx)
     LMBarButton *locationsButton, *modeButton;
     LMPaneDivider *sidebarDivider;
     LMPanePreferences sidebarPrefs, sidebarBeforeDrag;
+    NSRect sidebarFrame;
     CGFloat sidebarStartWidth;
     BOOL resizingSidebar;
 

@@ -941,6 +941,8 @@
     CGFloat width = compact && overlayWidth ? overlayWidth : preferredWidth;
     CGFloat limit = compact || !pinned ? NSWidth(area)-LMSizeHeader : NSWidth(area)-pageMinimum;
     CGFloat rawW = round(LMSizeHeader + (MIN(limit,width)-LMSizeHeader)*progress);
+    CGFloat span = MAX(0,MIN(limit,width)-LMSizeHeader);
+    rawW = LMSizeHeader + LMDraggedExtent(self, area, span, rawW-LMSizeHeader, !interrupted);
     frame.size.width = MIN(NSWidth(area),MAX(LMSizeHeader,rawW));
     if (rtl) frame.origin.x = NSMaxX(area)-NSWidth(frame);
     if (!NSEqualRects(frame,[self frame])) {
@@ -978,6 +980,7 @@
     CGFloat reserved = !compact && pinned ? MIN(preferredWidth,NSWidth(area)-minimum) :
         MIN(LMSizeHeader,NSWidth(area));
     [motion setExpanded:expanded animated:NO];
+    if (!compact && (pinned || LMSlideFor(self)->extent.end)) reserved = NSWidth([self frame]);
     if (resized) [self revealSelection];
     if (!rtl) bounds.origin.x += reserved;
     bounds.size.width -= reserved;
@@ -1136,6 +1139,9 @@
     [divider cancelOperation:nil];
     return YES;
 }
+- (void)presentTabs {
+    [owner tabSidebarLayoutChanged:self];
+}
 - (void)resizePane:(LMPane)which by:(CGFloat)delta finished:(BOOL)finished {
     if (!resizing) {
         if (finished || delta) return;
@@ -1150,8 +1156,8 @@
     }
     if (interrupted) { if (finished) resizing = NO; return; }
     CGFloat limit = NSWidth(area) - (compact ? LMSizeHeader : pageMinimum);
-    LMPanePreferences next = LMResizePane(dragStart,LMNavigation,startWidth,delta,
-        LMLayoutNavigationMin,MIN(limit,LMLayoutNavigationMax));
+    LMPanePreferences next = LMTrackPane(self, self, @selector(presentTabs), dragStart, LMNavigation,
+        startWidth, delta, LMLayoutNavigationMin, MIN(limit,LMLayoutNavigationMax), finished);
     if (compact) {
         overlayWidth = next.navigationWidth;
         overlayOpen = !next.navigationHidden;

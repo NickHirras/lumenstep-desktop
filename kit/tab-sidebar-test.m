@@ -475,7 +475,8 @@ int main(void) {
     assert(NSWidth([tabs layoutIn:wide minimumPage:400]) == 900-LMLayoutNavigationInitial-50);
     [tabs resizePane:LMNavigation by:0 finished:NO];
     [tabs resizePane:LMNavigation by:-180 finished:NO];
-    assert(![tabs isPinned]);
+    CGFloat during = 900-NSWidth([tabs layoutIn:wide minimumPage:400]);
+    assert([tabs isPinned] && during>LMSizeHeader && during<LMLayoutNavigationMin);
     [tabs resizePane:LMNavigation by:0 finished:YES]; // cancellation restores the snapshot
     assert([tabs isPinned] && host->saves == 2);
     [tabs resizePane:LMNavigation by:0 finished:NO];

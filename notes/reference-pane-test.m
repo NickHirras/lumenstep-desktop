@@ -155,6 +155,8 @@ int main(void) {
     assert(sink->requests==4 && NSEqualPoints(sink->point,target));
     CGFloat width = NSWidth([pane frame]);
     [(id<LMPaneDividerOwner>)pane resizePane:LMList by:0 finished:NO];
+    [(id<LMPaneDividerOwner>)pane resizePane:LMList by:80-width finished:NO];
+    assert(NSMinX([pane frame])<0 && NSMaxX([pane frame])==NSMinX([work frame]));
     [(id<LMPaneDividerOwner>)pane resizePane:LMList by:-60 finished:YES];
     assert(NSWidth([pane frame])==width-60);
     [window setContentSize:NSMakeSize(900,1350)];

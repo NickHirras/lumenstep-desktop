@@ -855,7 +855,7 @@ static void label(NSString *text, NSRect box, CGFloat size, BOOL bold, unsigned 
         [numbers setHidden:YES];
     }
     sidebar = historyPage ? content : split.pane;
-    BOOL paintingHistory = show || fraction > 0;
+    BOOL paintingHistory = show || NSWidth(split.work)<width;
     [tape setHidden:!paintingHistory || ![rows count]];
     if (paintingHistory) {
         y = top + inset;

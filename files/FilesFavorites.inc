@@ -178,10 +178,9 @@
 
 - (NSRect)sidebarRect
 {
-    CGFloat nav = [self navigationWidth];
-    if (nav <= 0) return NSZeroRect;
+    if (NSIsEmptyRect(sidebarFrame)) return NSZeroRect;
     CGFloat top = [self workTop];
-    return LMLogicalRect([self bounds], NSMakeRect(0, top, nav, MAX(0, NSHeight([self bounds]) - top)), LMViewIsRTL(self));
+    return NSMakeRect(NSMinX(sidebarFrame), top, NSWidth(sidebarFrame), MAX(0, NSHeight([self bounds]) - top));
 }
 - (BOOL)pointInSidebar:(NSPoint)p
 {

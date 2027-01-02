@@ -294,13 +294,15 @@ grep -q "Selected parent process" tree-parent || grep -q "SELECTED FOCUSED" tree
 find_pid "$dummy"
 shot filtered
 # Keep the same process through a fold and an inward drag from the edge.
-for point in '1095 580' down '1190 580' up '1500 900'; do echo "$point" >&3; sleep .14; done
+for point in '1095 580' down '1310 580' up '1500 900'; do echo "$point" >&3; sleep .14; done
+sleep .25
 probe tree-folded
 grep -q 'Show Process Details' tree-folded
 ! grep -q '^button Copy Info' tree-folded || exit 1
 grep -q "^list item .* PID $dummy, .* SELECTED FOCUSED" tree-folded
 shot details-folded
 for point in '1384 646' down '1300 580' up '1500 900'; do echo "$point" >&3; sleep .14; done
+sleep .25
 probe tree-unfolded
 grep -q 'Resize Process Details' tree-unfolded
 grep -q '^button Copy Info' tree-unfolded

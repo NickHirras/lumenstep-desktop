@@ -169,13 +169,20 @@ static inline LMLayout LMAdaptiveColumns(NSRect bounds, LMColumnOptions o,
     return LMColumns(bounds,o);
 }
 
+// After reaching the minimum, pan the full-size contents behind the edge.
+// Gradually increase resistance without a dead zone at the minimum.
+static inline CGFloat LMPaneExposure(CGFloat wanted, CGFloat minimum) {
+    CGFloat fraction=MAX(0,MIN(1,wanted/MAX(1,minimum)));
+    return fraction + fraction*(1-fraction)*(1-fraction);
+}
+
 // Always start from the snapshot taken on press, including when reversing
 // through the fold point. A cancelled drag delivers a zero final delta.
 static inline LMPanePreferences LMResizePane(LMPanePreferences original, LMPane pane,
         CGFloat startWidth, CGFloat delta, CGFloat minimum, CGFloat maximum) {
     if (!delta || pane==LMDetail) return original;
     CGFloat wanted = startWidth+delta;
-    BOOL folded = startWidth>0 ? wanted<minimum-LMSizeTouchTarget : wanted<LMSizeTouchTarget;
+    BOOL folded = startWidth>0 ? wanted<minimum*LMLayoutPaneFoldPercent/100.0 : wanted<LMSizeTouchTarget;
     BOOL nav = pane==LMNavigation;
     if (nav) original.navigationHidden=folded; else original.listHidden=folded;
     if (!folded && (startWidth>0 || wanted>=minimum)) {

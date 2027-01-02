@@ -331,7 +331,7 @@ void LPCOpenExternal(NSString *path) {
 @interface LPCWorkspace (Layout)
 - (void)layout;
 - (BOOL)compactSidebar;
-- (void)updateSidebar:(BOOL)animated;
+- (void)updateSidebar;
 - (void)retireFocusFromView:(NSView *)container;
 - (void)applyLayout;
 - (void)updateToolbarState;
@@ -387,7 +387,6 @@ void LPCOpenExternal(NSString *path) {
     panelHeight=[defaults floatForKey:@"LumenPanelHeight"] ?: 210;
     [workspaces addObject:self];
 
-    sidebarReveal=[[LMDisclosure alloc] initWithLayoutDelegate:self];
     findReveal=[[LMDisclosure alloc] initWithLayoutDelegate:self];
     panelReveal=[[LMDisclosure alloc] initWithLayoutDelegate:self];
 
@@ -429,7 +428,7 @@ void LPCOpenExternal(NSString *path) {
     [self addSubview:zoomLabel];
 
     sidebarButton=[[[LMBarButton alloc] initWithFrame:NSZeroRect] autorelease];
-    [sidebarButton setIcon:LMIconList];
+    [sidebarButton setIcon:LMIconSidebarLeading];
     [sidebarButton setTarget:self];
     [sidebarButton setAction:@selector(toggleSidebar:)];
     [self addSubview:sidebarButton];
@@ -469,7 +468,7 @@ void LPCOpenExternal(NSString *path) {
     [self addSubview:panelClip];
 
     sidebarDivider=[[[LMPaneDivider alloc] initWithOwner:self pane:LMNavigation] autorelease];
-    [self updateSidebar:NO];
+    [self updateSidebar];
     [findReveal setHeight:0 animated:NO];
     [panelReveal setHeight:panelOpen ? panelHeight : 0 animated:NO];
     [self updateToolbarState];
@@ -503,7 +502,6 @@ void LPCOpenExternal(NSString *path) {
     [self saveOpenFiles];
     [findReveal invalidate]; [findReveal release]; findReveal=nil;
     [panelReveal invalidate]; [panelReveal release]; panelReveal=nil;
-    [sidebarReveal invalidate]; [sidebarReveal release]; sidebarReveal=nil;
     [activityProgress release]; activityProgress=nil;
     [activity finish];
     activity=nil;
@@ -623,7 +621,7 @@ void LPCOpenExternal(NSString *path) {
     [stopButton setEnabled:phase!=PhaseIdle];
     [stopButton configure:@"Stop (Ctrl+.)" label:@"" selected:NO palette:p];
     [designButton configure:@"Open interface in Interface Builder (Ctrl+Shift+D)" label:@"Design" selected:NO palette:p];
-    BOOL shown=[sidebarReveal destinationHeight]>0;
+    BOOL shown=sidebarShown;
     [sidebarButton configure:shown ? @"Hide Sidebar" : @"Show Sidebar"
                        label:@"" selected:shown palette:p];
     [searchButton configure:@"Find in project (Ctrl+Shift+F)" label:@""
@@ -648,7 +646,7 @@ void LPCOpenExternal(NSString *path) {
     BOOL canFind=findOpen && any && !preview;
     if (!canFind && [findReveal destinationHeight]>0) [findReveal setHeight:0 animated:NO];
     else if (canFind && ![findReveal isRunning]) [findReveal setHeight:FindHeight animated:NO];
-    [self updateSidebar:NO];
+    [self updateSidebar];
     CGFloat fullPanelH=[self clampedPanelHeightForTop:top+(canFind ? FindHeight : 0) totalHeight:h];
     if (![panelReveal isRunning]) [panelReveal setHeight:panelOpen ? fullPanelH : 0 animated:NO];
     [self applyLayout];
@@ -660,7 +658,7 @@ void LPCOpenExternal(NSString *path) {
     BOOL rtl=LMViewIsRTL(self);
     NSRect fullBounds=[self bounds];
 
-    CGFloat x=[sidebarReveal height];
+    CGFloat x=sidebarExtent;
     [navigator setHidden:x<=0];
     [navigator setFrame:LMLogicalRect(fullBounds,NSMakeRect(x-sidebarWidth,Toolbar,sidebarWidth,MAX(0,h-Toolbar)),rtl)];
     NSRect area=NSMakeRect(0,Toolbar,w,MAX(0,h-Toolbar));
@@ -744,7 +742,7 @@ void LPCOpenExternal(NSString *path) {
 
 - (void)drawRect:(NSRect)dirty {
     CGFloat w=NSWidth([self bounds]), h=NSHeight([self bounds]);
-    CGFloat x=[sidebarReveal height];
+    CGFloat x=sidebarExtent;
     LMPalette p=LMPaletteCurrent();
     [LMRawColor(p.controlBg) setFill];
     NSRectFill([self bounds]);
@@ -1190,7 +1188,7 @@ void LPCOpenExternal(NSString *path) {
     LMColumnOptions options={.hasNavigation=YES,.detailMin=EditorMinimum};
     return LMSinglePage([self bounds],options,YES);
 }
-- (void)updateSidebar:(BOOL)animated {
+- (void)updateSidebar {
     NSRect b=[self bounds];
     BOOL compact=[self compactSidebar];
     if (!compact) sidebarTemporary=NO;
@@ -1198,14 +1196,13 @@ void LPCOpenExternal(NSString *path) {
                              .detailMin=compact ? CompactEditorMinimum : EditorMinimum,.rtl=LMViewIsRTL(self)};
     LMPanePreferences prefs=sidebarState;
     if (compact) prefs.navigationHidden=!sidebarTemporary;
-    LMLayout layout=LMAdaptiveColumns(b,options,prefs,NO);
+    LMLayout layout=LMAnimatedColumns(self,self,@selector(layout),b,options,prefs,NO);
     CGFloat width=NSWidth(layout.navigation);
+    sidebarExtent=NSWidth(NSIntersectionRect(layout.navigation,b));
+    sidebarShown=width>0 && !prefs.navigationHidden;
     if (width>0) sidebarWidth=width;
-    else {
-        if (!sidebarWidth) sidebarWidth=Rail;
-        if (![navigator isHidden]) [self retireFocusFromView:navigator];
-    }
-    [sidebarReveal setHeight:width animated:animated];
+    if (!sidebarWidth) sidebarWidth=Rail;
+    if (!sidebarShown && ![navigator isHidden]) [self retireFocusFromView:navigator];
 }
 
 - (void)rememberSidebar {
@@ -1217,17 +1214,18 @@ void LPCOpenExternal(NSString *path) {
     if (!sidebarDragging) {
         sidebarDragging=YES;
         sidebarStart=sidebarState;
-        sidebarStartWidth=[sidebarReveal height];
+        sidebarStartWidth=sidebarExtent;
     }
     CGFloat detail=[self compactSidebar] ? CompactEditorMinimum : EditorMinimum;
     CGFloat maximum=MIN(LMLayoutNavigationMax,NSWidth([self bounds])-detail);
-    sidebarState=LMResizePane(sidebarStart,pane,sidebarStartWidth,delta,LMLayoutNavigationMin,maximum);
+    sidebarState=LMTrackPane(self,self,@selector(layout),sidebarStart,pane,sidebarStartWidth,
+                             delta,LMLayoutNavigationMin,maximum,finished);
     if ([self compactSidebar]) {
         // A temporary navigator never changes the desktop preference.
         sidebarTemporary=!delta || !sidebarState.navigationHidden;
         sidebarState.navigationHidden=sidebarStart.navigationHidden;
     }
-    if (finished) { sidebarDragging=NO; [self rememberSidebar]; }
+    if (finished) { sidebarDragging=NO; if (delta) [self rememberSidebar]; }
     [self layout];
 }
 - (void)toggleSidebar:(id)sender {
@@ -1236,7 +1234,7 @@ void LPCOpenExternal(NSString *path) {
         sidebarState.navigationHidden=!sidebarState.navigationHidden;
         [self rememberSidebar];
     }
-    [self updateSidebar:YES];
+    [self updateSidebar];
     [self applyLayout];
 }
 - (void)resetSidebar:(id)sender {
@@ -1246,7 +1244,7 @@ void LPCOpenExternal(NSString *path) {
     [self layout];
 }
 - (void)focusSidebar {
-    if (![sidebarReveal destinationHeight]) [self toggleSidebar:nil];
+    if (!sidebarShown) [self toggleSidebar:nil];
     [navigator setHidden:NO];
     [navigator focusFilter];
 }

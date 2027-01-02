@@ -153,6 +153,7 @@
     bounds.size.height=MAX(1,NSHeight(bounds)-header);
     LMColumnOptions options={.hasNavigation=YES,.page=showingLibrary?LMNavigation:LMDetail};
     LMLayout panes=LMSidebarColumns(root,self,@selector(reflow),bounds,options);
+    if (header) LMSidebarHeaderButtons(root,@"Controls",@"Library",nil);
     BOOL single=NSIsEmptyRect(panes.navigation) || NSIsEmptyRect(panes.detail);
     if (!single) showingLibrary=NO;
     [libraryScroll setHidden:NSIsEmptyRect(panes.navigation)];

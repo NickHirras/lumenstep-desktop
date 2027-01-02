@@ -2251,6 +2251,7 @@ static NSString * const LAServiceHeaders[] = {@"Service",@"Scope",@"State",@"% o
     BOOL listVisible = isProcesses && (dock || !page);
     LMUtilityLayout split = [detailPane layoutIn:area minimum:min expanded:min scale:scale rtl:rtl
         progress:detailVisible active:isProcesses && (detailVisible || [list selected])];
+    if (isProcesses && dock && NSWidth(split.work)<NSWidth(area)) detailVisible = YES;
     pane = detailVisible ? (dock ? split.pane : area) : NSZeroRect;
     [listScroll setHidden:!listVisible];
     if (listVisible) {

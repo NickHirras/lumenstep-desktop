@@ -1227,6 +1227,7 @@ static CGFloat lrTextHeight(NSString *text, CGFloat width, NSDictionary *attrs) 
     opts.detailMin = 420.0;
 
     LMLayout cols = LMSidebarColumns(rootSurface,self,@selector(layoutInterface),contentArea,opts);
+    if (top) LMSidebarHeaderButtons(rootSurface,@"Recorder",nil,@"Recordings");
     compactLayout = (NSIsEmptyRect(cols.list) || NSIsEmptyRect(cols.detail));
 
     NSResponder *focus = [mainWindow firstResponder];

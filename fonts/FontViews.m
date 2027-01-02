@@ -1591,6 +1591,7 @@ static int specimenSize(id value) {
         .detailMin=LMLayoutDetailMin*scale,.rtl=rtl};
     NSRect work = NSMakeRect(0,top,NSWidth(b),NSHeight(b)-top-bar);
     LMLayout panes = LMSidebarColumns(surface,self,@selector(layout),work,options);
+    if (header) LMSidebarHeaderButtons(surface,@"Fonts",nil,@"Font List");
     NSRect left = panes.list, right = panes.detail;
     root->sidebar = left;
     BOOL list = !NSIsEmptyRect(left), detail = !NSIsEmptyRect(right);

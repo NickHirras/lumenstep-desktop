@@ -1380,7 +1380,7 @@ static NSString *LMDecodeLocalPath(NSString *entry) {
     }
     compact=NSIsEmptyRect(l.navigation)||NSIsEmptyRect(l.detail);
     BOOL libraryOnly=!inspectorPage && NSIsEmptyRect(l.detail);
-    [browse setIcon:strip ? -1 : LMIconColumns];
+    [browse setIcon:strip ? -1 : LMIconSidebarLeading];
     [browse configure:libraryOnly ? @"Back to collection" : @"Toggle Sidebar"
         label:strip ? (libraryOnly ? @"Back" : @"Library") : @""
         selected:!NSIsEmptyRect(l.navigation) palette:p];

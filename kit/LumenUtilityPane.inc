@@ -89,6 +89,15 @@
     BOOL dock = [self canDockWithMinimum:workMinimum scale:textScale];
     LMUtilityLayout split = LMUtilitySplitWithWidth(area, expandedMinimum, [self isOpen],
         dock ? progress : 0, workMinimum, textScale, rightToLeft, prefs.listWidth*textScale);
+    CGFloat full = NSWidth(split.pane);
+    CGFloat target = NSWidth(area)-NSWidth(split.work);
+    CGFloat extent = LMDraggedExtent(self, area, full, target, active && dock &&
+        (progress == 0 || progress == 1));
+    if (extent != target && full > 0) {
+        progress = extent/full;
+        split = LMUtilitySplitWithWidth(area, expandedMinimum, [self isOpen], progress,
+            workMinimum, textScale, rightToLeft, prefs.listWidth*textScale);
+    }
     // Keep the press geometry fixed even when the pane folds mid-drag.
     if (!dragging) {
         width = prefs.listHidden ? 0 : NSWidth(split.pane);
@@ -101,18 +110,22 @@
         [self placeFoldedInBounds:area rtl:!rightToLeft];
     else
         [self placeAt:rightToLeft ? NSMaxX(split.pane) : NSMinX(split.pane)
-              inBounds:area rtl:!rightToLeft visible:active && dock && !prefs.listHidden && progress >= 1];
+              inBounds:area rtl:!rightToLeft visible:active && dock && (dragging || extent != target || (!prefs.listHidden && progress >= 1))];
     return split;
+}
+- (void)presentUtilityPane {
+    [(id<LMUtilityPaneOwner>)[self superview] utilityPaneResized:NO];
 }
 - (void)resizePane:(LMPane)which by:(CGFloat)delta finished:(BOOL)finished {
     if (!moved) {
         snapshot = prefs;
         return;
     }
-    // LMResizePane uses window units. Save widths at normal text size.
+    // LMTrackPane uses window units. Save widths at normal text size.
     LMPanePreferences original = snapshot;
     original.listWidth *= scale;
-    prefs = LMResizePane(original, which, width, delta, minimum, maximum);
+    prefs = LMTrackPane(self, self, @selector(presentUtilityPane), original, which, width, delta,
+        minimum, maximum, finished);
     prefs.listWidth /= scale;
     if (finished && delta) [self save];
     [(id<LMUtilityPaneOwner>)[self superview] utilityPaneResized:finished];

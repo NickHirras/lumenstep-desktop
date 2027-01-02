@@ -105,7 +105,7 @@ static void drawRotateArrow(CGFloat x, CGFloat y, BOOL right, CGFloat lw) {
     [head fill];
 }
 
-static void drawLPGlyph(LPGlyph g, CGFloat x, CGFloat y, int hex, CGFloat lw) {
+static void drawLPGlyph(LPGlyph g, CGFloat x, CGFloat y, int hex, CGFloat lw, BOOL rtl) {
     if (g == LPGlyphNone) return;
     [LMRawColor(hex) setStroke];
     [LMRawColor(hex) setFill];
@@ -115,13 +115,9 @@ static void drawLPGlyph(LPGlyph g, CGFloat x, CGFloat y, int hex, CGFloat lw) {
     [p setLineJoinStyle:NSRoundLineJoinStyle];
 
     switch (g) {
-        case LPGlyphSidebar: {
-            [p appendBezierPathWithRoundedRect:NSMakeRect(x + 1, y + 2, 14, 12) xRadius:2 yRadius:2];
-            [p moveToPoint:NSMakePoint(x + 5.5, y + 2)];
-            [p lineToPoint:NSMakePoint(x + 5.5, y + 14)];
-            [p stroke];
+        case LPGlyphSidebar:
+            LMDrawIcon(LMIconSidebarLeading, NSMakeRect(x, y, 16, 16), LMRawColor(hex), rtl);
             break;
-        }
         case LPGlyphZoomOut: {
             [p moveToPoint:NSMakePoint(x + 3, y + 8)];
             [p lineToPoint:NSMakePoint(x + 13, y + 8)];
@@ -501,10 +497,10 @@ static void drawLPGlyph(LPGlyph g, CGFloat x, CGFloat y, int hex, CGFloat lw) {
             [xf scaleBy:compressScale];
             [xf translateXBy:-(gx + 8.0) yBy:-(gy + 8.0)];
             [xf concat];
-            drawLPGlyph(glyph, gx, gy, fg, 1.5);
+            drawLPGlyph(glyph, gx, gy, fg, 1.5, LPRTL(self));
             [NSGraphicsContext restoreGraphicsState];
         } else {
-            drawLPGlyph(glyph, gx, gy, fg, 1.5);
+            drawLPGlyph(glyph, gx, gy, fg, 1.5, LPRTL(self));
         }
         startX += 21.0;
     }
@@ -757,7 +753,7 @@ NSString *LPTroubleHeading(NSString *trouble, CGFloat width, NSDictionary *look,
     BOOL hasDoc = ([controller document] != nil);
 
     if (hasDoc) {
-        if ([controller sidebarVisible]) {
+        if ([controller sidebarWidth]>0) {
             NSRect sideBg = LMLogicalRect(b, NSMakeRect(0, y, [controller sidebarWidth], bodyH), rtl);
             NSRect sideRule = LMLogicalRect(b, NSMakeRect([controller sidebarWidth] - 1, y, 1, bodyH), rtl);
             NSRect headRule = LMLogicalRect(b, NSMakeRect(0, y + 47, [controller sidebarWidth] - 1, 1), rtl);
@@ -787,7 +783,7 @@ NSString *LPTroubleHeading(NSString *trouble, CGFloat width, NSDictionary *look,
         NSRect badge = NSMakeRect(NSMidX(card) - 28, NSMinY(card) + 28, 56, 56);
         paint(badge, kAccentSoft, 14);
         if (trouble) LMDrawIcon(LMIconWarning, NSMakeRect(NSMidX(card) - 12, NSMinY(card) + 44, 24, 24), LMRawColor(kDanger), rtl);
-        else drawLPGlyph(LPGlyphOpen, NSMidX(card) - 8, NSMinY(card) + 48, kAccent, 1.8);
+        else drawLPGlyph(LPGlyphOpen, NSMidX(card) - 8, NSMinY(card) + 48, kAccent, 1.8, rtl);
 
         NSDictionary *tAttr = [NSDictionary dictionaryWithObjectsAndKeys:
             LMFont(18, YES), NSFontAttributeName, LMRawColor(kInk), NSForegroundColorAttributeName, nil];
@@ -3350,7 +3346,6 @@ static void lpEnsureSheetsOnTop(NSView *surface) {
     [surface addSubview:openLoader];
     [openBtn setToolTip:@"Open document (Ctrl+O)"];
     sidebarDivider = [[[LMPaneDivider alloc] initWithOwner:surface pane:LMNavigation] autorelease];
-    [sidebarBtn setToolTip:@"Pages and outline (Ctrl+1)"];
     [zoomInBtn setToolTip:@"Zoom in (Ctrl+=)"];
     [zoomOutBtn setToolTip:@"Zoom out (Ctrl+-)"];
     [zoomLabelBtn setToolTip:@"Actual size (Ctrl+0)"];
@@ -3998,11 +3993,12 @@ static void LPReparentPreservingFocus(NSWindow *win, NSView *child, NSView *newP
     LMPanePreferences prefs = sidebarState;
     if (compact) prefs.navigationHidden = !sidebarTemporary;
     if (sidebarTemporary) options.page = LMNavigation;
-    LMLayout columns = LMAdaptiveColumns(work, options, prefs, NO);
+    LMLayout columns = LMAnimatedColumns(surface, self, @selector(layoutMainWindow), work, options, prefs, NO);
     sidebarMaximum = MIN(LMLayoutNavigationMax, NSWidth(work)-LMLayoutDetailMin);
-    sidebarWidth = NSWidth(columns.navigation);
-    sidebarVisible = isPDF && sidebarWidth > 0;
-    BOOL sidebarPage = sidebarVisible && sidebarWidth == w;
+    CGFloat fullSidebar = NSWidth(columns.navigation);
+    sidebarWidth = NSWidth(NSIntersectionRect(columns.navigation, work));
+    sidebarVisible = isPDF && !prefs.navigationHidden && fullSidebar > 0;
+    BOOL sidebarPage = sidebarVisible && fullSidebar == w;
 
     [zoomLabelBtn setHidden:!medium];
     [exportBtn setTitle:wide ? @"Export" : @""];
@@ -4147,7 +4143,7 @@ static void LPReparentPreservingFocus(NSWindow *win, NSView *child, NSView *newP
     }
 
     // Sidebar
-    BOOL showSide = hasDoc && sidebarVisible;
+    BOOL showSide = hasDoc && sidebarWidth > 0;
     NSRect area = NSMakeRect(0, y, w, bodyH);
     if (isPDF && !compact && sidebarMaximum >= LMLayoutNavigationMin && sidebarState.navigationHidden)
         [sidebarDivider placeFoldedInBounds:area rtl:rtl];
@@ -4159,8 +4155,9 @@ static void LPReparentPreservingFocus(NSWindow *win, NSView *child, NSView *newP
     [sideModeSegments setHidden:!showSide];
     [sidebarScroll setHidden:!showSide];
     if (showSide) {
-        [sideModeSegments setFrame:LMLogicalRect(b, NSMakeRect(8, y + 8, sidebarWidth - 17, 32), rtl)];
-        [sidebarScroll setFrame:LMLogicalRect(b, NSMakeRect(0, y + 48, sidebarWidth - 1, MAX(40, bodyH - 48)), rtl)];
+        CGFloat lead = sidebarWidth - fullSidebar;
+        [sideModeSegments setFrame:LMLogicalRect(b, NSMakeRect(lead + 8, y + 8, fullSidebar - 17, 32), rtl)];
+        [sidebarScroll setFrame:LMLogicalRect(b, NSMakeRect(lead, y + 48, fullSidebar - 1, MAX(40, bodyH - 48)), rtl)];
         [thumbnailView rebuildLayout];
     }
 
@@ -4232,6 +4229,7 @@ static void LPReparentPreservingFocus(NSWindow *win, NSView *child, NSView *newP
     [toolSelectionMark setHidden:![self markupBarVisible] && [markupBarView currentHeight] == 0];
     [sidebarBtn setEnabled:isPDF];
     [sidebarBtn setActiveState:sidebarVisible && hasDoc];
+    [sidebarBtn setToolTip:sidebarVisible ? @"Hide Pages and Outline (Ctrl+1)" : @"Show Pages and Outline (Ctrl+1)"];
     [zoomGroup setEnabled:hasDoc];
     [zoomLabelBtn setTitle:LMZoomLabel(zoomScale)];
     [fitBtn setEnabled:hasDoc];
@@ -4465,12 +4463,13 @@ static void LPReparentPreservingFocus(NSWindow *win, NSView *child, NSView *newP
         sidebarStart = sidebarState;
         sidebarStartWidth = sidebarWidth;
     }
-    sidebarState = LMResizePane(sidebarStart, pane, sidebarStartWidth, delta, LMLayoutNavigationMin, sidebarMaximum);
+    sidebarState = LMTrackPane(surface, self, @selector(layoutMainWindow), sidebarStart, pane, sidebarStartWidth,
+        delta, LMLayoutNavigationMin, sidebarMaximum, finished);
     if (LMSinglePage([surface bounds], (LMColumnOptions){.hasNavigation=YES}, YES)) {
         sidebarTemporary = !delta || !sidebarState.navigationHidden;
         sidebarState.navigationHidden = sidebarStart.navigationHidden;
     }
-    if (finished) { sidebarDragging = NO; [self rememberSidebar]; }
+    if (finished) { sidebarDragging = NO; if (delta) [self rememberSidebar]; }
     [self layoutMainWindow];
 }
 - (void)resetSidebar:(id)sender {

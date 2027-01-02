@@ -54,13 +54,37 @@ grep 'Mail reading zoom:' run.log | tail -1 | grep -q '100%'
 click() {
     xdotool mousemove --window "$win" "$1" "$(($2 + menu))" sleep .1 mousedown 1 sleep .1 mouseup 1 sleep .45
 }
-# Drag through the fold threshold and reverse before release. Snapshot
-# just the folder and message headers, away from the moving focus ring.
+# The middle of the scrollbar used to activate the divider's chevron.
+# Drag the thumb there and back. The list must scroll and the reader stay put.
+rows() { import -window "$win" -crop "280x420+240+$((menu+180))" +repage "$1.png"; }
 headers() { import -window "$win" -crop "540x46+0+$((menu+50))" +repage "$1.png"; }
 headers before
+rows top
+xdotool mousemove --window "$win" 532 "$((menu+418))" mousedown 1 sleep .1 \
+    mousemove --window "$win" 532 "$((menu+488))" sleep .2 mouseup 1 sleep .25
+rows scrolled
+test "$(differing top.png scrolled.png)" -gt 1000
+xdotool mousemove --window "$win" 532 "$((menu+488))" mousedown 1 sleep .1 \
+    mousemove --window "$win" 532 "$((menu+350))" sleep .2 mouseup 1 sleep .25
+click 224 300
+headers still
+test "$(differing before.png still.png)" -eq 0
+# Crossing the old threshold by one unit must no longer fold a pane.
+xdotool mousemove --window "$win" 224 300 mousedown 1 sleep .1 \
+    mousemove --window "$win" 148 300 sleep .15 mousemove --window "$win" 147 300 sleep .15
+if grep -q 'Mail layout: medium' run.log; then exit 1; fi
+xdotool mousemove --window "$win" 80 300 sleep .2 mouseup 1 sleep .5
+grep 'Mail layout:' run.log | tail -1 | grep -q 'medium'
+click 126 24
+headers open
+test "$(differing before.png open.png)" -eq 0
+# The second divider takes both panes with it, and its header button restores them.
+xdotool mousemove --window "$win" 544 300 click --repeat 2 --delay 80 1 sleep .5
+grep 'Mail layout:' run.log | tail -1 | grep -q 'compact'
+click 172 24
+grep 'Mail layout:' run.log | tail -1 | grep -q 'wide'
 xdotool mousemove --window "$win" 224 300 mousedown 1 sleep .1 \
     mousemove --window "$win" 80 300 sleep .25 mousemove --window "$win" 288 300 sleep .25 mouseup 1 sleep .3
-grep -q 'Mail layout: medium' run.log
 headers wider
 test "$(differing before.png wider.png)" -gt 500
 # GNUstep's X command modifier is Alt. Keep the explicit fold through

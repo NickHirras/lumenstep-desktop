@@ -129,6 +129,7 @@ enum {
     LMLayoutInspector = 280,
     LMLayoutInspectorOverlayMin = 560,
     LMLayoutSettingsWidth = 640,
+    LMLayoutPaneFoldPercent = 50,
     LMLayoutSettingsFormMax = 720,
     LMLayoutUtilityHistoryMax = 360,
     LMLayoutKeypadMax = 960,

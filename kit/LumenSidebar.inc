@@ -2,6 +2,8 @@
 #pragma once
 #import "LumenPaneDivider.inc"
 #import "LumenMenu.h"
+#import "LumenBar.h"
+#import "LumenIcons.h"
 
 // One controller per workspace. The host retains the controller and both
 // grips as subviews. The app owns the active page, focus and selection.
@@ -20,6 +22,7 @@
 @public
     LMPanePreferences prefs;
     BOOL initialized, active;
+    LMButtonGroup *paneButtons; // retained by the work surface
 @private
     id owner;
     SEL arrange;
@@ -35,6 +38,9 @@
 }
 - (LMLayout)layoutFor:(id)target action:(SEL)action bounds:(NSRect)b options:(LMColumnOptions)o;
 - (void)toggle:(LMPane)which;
+- (void)pressPaneButton:(LMBarButton *)sender;
+- (BOOL)offersPane:(LMPane)which;
+- (BOOL)showsPane:(LMPane)which;
 - (void)suspend;
 - (void)reset;
 @end
@@ -62,54 +68,77 @@ static inline LMLayout LMSidebarColumns(NSView *host,id owner,SEL arrange,NSRect
     return [LMSidebarFor(host,YES) layoutFor:owner action:arrange bounds:work options:o];
 }
 
+static inline LMButtonGroup *LMSidebarButtonGroup(NSView *host) {
+    LMSidebar *bar=LMSidebarFor(host,NO);
+    return bar ? bar->paneButtons : nil;
+}
+
+// Place after LMSidebarColumns, inside the workspace's own toolbar. Supply
+// only the names of panes to expose here. Narrow page stacks keep their Back
+// controls. Return the group width so adjacent controls can reserve it.
+static inline CGFloat LMSidebarButtons(NSView *host, CGFloat leading, CGFloat y, CGFloat side,
+                                       NSString *navigationName, NSString *listName) {
+    LMSidebar *bar=LMSidebarFor(host,NO);
+    if (!bar) return 0;
+    BOOL nav=navigationName && [bar offersPane:LMNavigation];
+    BOOL items=listName && [bar offersPane:LMList];
+    if (!nav && !items) {
+        [bar->paneButtons setHidden:YES];
+        return 0;
+    }
+    LMButtonGroup *buttons=bar->paneButtons;
+    if (!buttons) {
+        buttons=[[[LMButtonGroup alloc] initWithFrame:NSZeroRect labels:nil target:nil action:NULL] autorelease];
+        bar->paneButtons=buttons;
+        [buttons setGroupLabel:@"Panes"];
+        [buttons setTonal:YES];
+        for (NSInteger i=0;i<2;i++)
+            [buttons addItemWithTitle:@"" icon:i ? LMIconList : LMIconSidebarLeading
+                              command:@"" target:bar action:@selector(pressPaneButton:)];
+        [host addSubview:buttons];
+    }
+    [buttons setTouchTarget:side>=LMSizeTouchTarget];
+    BOOL changed=NO;
+    for (NSInteger i=0;i<2;i++) {
+        LMBarButton *button=[buttons buttonAtIndex:i];
+        BOOL show=i ? items : nav;
+        if ([button isHidden]==show) { [button setHidden:!show]; changed=YES; }
+        if (!show) continue;
+        BOOL open=[bar showsPane:i ? LMList : LMNavigation];
+        NSString *name=i ? listName : navigationName;
+        NSString *command=[(open ? @"Hide " : @"Show ") stringByAppendingString:name];
+        if ([button state]!=(open ? NSOnState : NSOffState)) [button setState:open ? NSOnState : NSOffState];
+        [button setIcon:i && navigationName ? LMIconList : LMIconSidebarLeading];
+        [button configure:command label:@"" selected:open palette:LMPaletteCurrent()];
+    }
+    CGFloat width=nav && items ? 2*side+LMSizeGroupGap : side;
+    NSRect frame=LMLogicalRect([host bounds],NSMakeRect(leading,y,width,side),LMViewIsRTL(host));
+    if (changed || !NSEqualRects(frame,[buttons frame])) [buttons setFrame:frame];
+    if ([buttons isHidden]) [buttons setHidden:NO];
+    return width;
+}
+
+// Unified headers reserve the app menu, measured title and a gap before the
+// pane controls. Return the earliest safe start for another leading action.
+static inline CGFloat LMSidebarHeaderButtons(NSView *host, NSString *title,
+                                             NSString *navigationName, NSString *listName) {
+    CGFloat x=LMHeaderLeadingInset()+ceil([LMFont(LMTypeActionSize,YES) widthOfString:title])+LMSpace3;
+    CGFloat width=LMSidebarButtons(host,x,floor((LMSizeHeader-LMSizeTouchTarget)/2),
+                                   LMSizeTouchTarget,navigationName,listName);
+    return width ? x+width+LMSpace2 : 0;
+}
+
 @implementation LMSidebarGrip
 - (void)connect:(LMSidebar *)sidebar { controller=sidebar; }
 - (id<LMPaneDividerOwner>)resizeOwner { return controller; }
 - (void)toggleFold { [controller toggle:pane]; }
-- (BOOL)accessibilityPerformPress { [controller toggle:pane]; return YES; }
-- (NSString *)accessibilityLabel {
-    if (!folded) return [super accessibilityLabel];
-    return pane==LMNavigation ? @"Show navigation pane" : @"Show list pane";
-}
-- (NSString *)accessibilityHelp { return @"Press to fold or reopen this pane. Drag to resize."; }
-- (NSRect)buttonRect {
-    NSRect b=[self bounds];
-    return NSMakeRect(0,floor((NSHeight(b)-LMSizeTouchTarget)/2),NSWidth(b),LMSizeTouchTarget);
-}
-- (void)placeAt:(CGFloat)x inBounds:(NSRect)b rtl:(BOOL)rightToLeft visible:(BOOL)visible {
-    NSRect r=NSMakeRect(x-LMSizeTarget/2,NSMinY(b),LMSizeTarget,NSHeight(b));
-    [self placeFrame:visible ? NSIntersectionRect(b,r) : NSZeroRect folded:NO rtl:rightToLeft];
-}
-- (void)placeFoldedInBounds:(NSRect)b rtl:(BOOL)rightToLeft {
-    NSRect r=NSMakeRect(NSMinX(b),floor(NSMidY(b)-LMSizeTouchTarget/2),LMSpace4,LMSizeTouchTarget);
-    [self placeFrame:LMLogicalRect(b,r,rightToLeft) folded:YES rtl:rightToLeft];
-}
-- (NSView *)hitTest:(NSPoint)p {
-    if (![super hitTest:p]) return nil;
-    NSPoint local=[self convertPoint:p fromView:[self superview]];
-    return fabs(local.x-NSMidX([self bounds]))<=LMSizeDividerHit/2 || NSPointInRect(local,[self buttonRect]) ? self : nil;
-}
-- (void)resetCursorRects {
-    [super resetCursorRects];
-    if (![self isHidden]) [self addCursorRect:[self buttonRect] cursor:[NSCursor pointingHandCursor]];
-}
 - (void)drawRect:(NSRect)dirty {
-    NSRect b=[self bounds];
     if (!folded) {
+        NSRect b=[self bounds];
         [LMColorBorder() setFill];
         NSRectFill(NSMakeRect(NSMidX(b)-(rtl?0:LMStrokeRule),0,LMStrokeRule,NSHeight(b)));
     }
-    CGFloat mid=NSMidX(b),y=NSMidY(b);
-    NSRect tab=NSInsetRect([self buttonRect],folded ? LMStrokeRule : LMSpace2,LMSpace1);
-    NSBezierPath *cap=[NSBezierPath bezierPathWithRoundedRect:tab xRadius:LMRadiusControl yRadius:LMRadiusControl];
-    [(hover||dragging ? LMColorAccentSoft() : LMColorSurfaceBg()) setFill]; [cap fill];
-    [(hover||dragging ? LMColorAccentText() : LMColorBorder()) setStroke]; [cap stroke];
-    CGFloat d=(folded!=rtl ? 1 : -1)*LMSpace1/2;
-    NSBezierPath *arrow=[NSBezierPath bezierPath];
-    [arrow moveToPoint:NSMakePoint(mid-d,y-LMSpace1)];
-    [arrow lineToPoint:NSMakePoint(mid+d,y)]; [arrow lineToPoint:NSMakePoint(mid-d,y+LMSpace1)];
-    [arrow setLineWidth:LMStrokeFocus]; [arrow setLineJoinStyle:NSRoundLineJoinStyle];
-    [LMColorAccentText() setStroke]; [arrow stroke];
+    [super drawRect:dirty];
 }
 @end
 
@@ -131,6 +160,19 @@ static BOOL LMSidebarKeyTaken(NSMenu *menu) {
 #endif
 
 @implementation LMSidebar
+- (BOOL)offersPane:(LMPane)which {
+    if (!active || single || NSIsEmptyRect(layout.detail)) return NO;
+    if (which==LMList) return options.hasList;
+    CGFloat required=MAX(options.navigationMin,LMLayoutNavigationMin)+MAX(options.detailMin,LMLayoutDetailMin);
+    if (options.hasList) required+=MAX(options.listMin,LMLayoutListMin);
+    return options.hasNavigation && NSWidth(work)>=required;
+}
+- (BOOL)showsPane:(LMPane)which {
+    return !NSIsEmptyRect(which==LMNavigation ? layout.navigation : layout.list);
+}
+- (void)pressPaneButton:(LMBarButton *)sender {
+    [self toggle:[sender tag]==0 ? LMNavigation : LMList];
+}
 - (void)dealloc {
     [[NSNotificationCenter defaultCenter] removeObserver:self];
     [key release]; [super dealloc];
@@ -189,8 +231,10 @@ static BOOL LMSidebarKeyTaken(NSMenu *menu) {
             else if (!options.hasNavigation) prefs.listHidden=!prefs.listHidden;
             else if (prefs.navigationHidden || prefs.listHidden) prefs.navigationHidden=prefs.listHidden=NO;
             else prefs.listHidden=YES;
-        } else if (which==LMNavigation) prefs.navigationHidden=!prefs.navigationHidden;
-        else prefs.listHidden=!prefs.listHidden;
+        } else if (which==LMNavigation) {
+            if (options.hasList && prefs.listHidden) prefs.navigationHidden=prefs.listHidden=NO;
+            else prefs.navigationHidden=!prefs.navigationHidden;
+        } else prefs.listHidden=!prefs.listHidden;
         [self save];
     }
     [owner sidebarShowPage:page];
@@ -210,7 +254,7 @@ static BOOL LMSidebarKeyTaken(NSMenu *menu) {
     }
     CGFloat minimum=nav ? MAX(options.navigationMin,LMLayoutNavigationMin) : MAX(options.listMin,LMLayoutListMin);
     CGFloat limit=nav ? LMLayoutNavigationMax : LMLayoutListMax;
-    LMPanePreferences next=LMResizePane(snapshot,pane,startWidth,delta,minimum,MIN(limit,maximum));
+    LMPanePreferences next=LMTrackPane([self superview],owner,arrange,snapshot,pane,startWidth,delta,minimum,MIN(limit,maximum),finished);
     if (finished) resizing=NO;
     BOOL fold=(next.navigationHidden!=prefs.navigationHidden || next.listHidden!=prefs.listHidden);
     prefs=next;
@@ -221,12 +265,16 @@ static BOOL LMSidebarKeyTaken(NSMenu *menu) {
 - (void)stopResize {
     if (!resizing) return;
     prefs=snapshot;
+    LMSlideFor([self superview])->trackingPane=NO;
     resizing=NO;
     [(resizingPane==LMNavigation ? navigation : list) cancelOperation:self];
 }
 - (void)suspend {
+    [paneButtons setHidden:YES];
     active=NO;
     [self stopResize];
+    LMPaneSlide *slide=LMSlideFor([self superview]);
+    [slide stop]; slide->ready=NO;
     [navigation setHidden:YES]; [list setHidden:YES];
 }
 - (LMLayout)layoutFor:(id)target action:(SEL)action bounds:(NSRect)b options:(LMColumnOptions)o {
@@ -266,7 +314,7 @@ static BOOL LMSidebarKeyTaken(NSMenu *menu) {
     options=o;
     LMColumnOptions adjusted=o;
     if (single || (folded && o.page!=LMDetail)) adjusted.detailMin=MAX(o.detailMin,NSWidth(b));
-    layout=LMAdaptiveColumns(b,adjusted,prefs,NO);
+    layout=LMAnimatedColumns([self superview],owner,arrange,b,adjusted,prefs,NO);
     LMLayout result=layout;
     if (o.page==LMNavigation && o.hasNavigation && NSIsEmptyRect(layout.navigation) && !NSIsEmptyRect(layout.list)) {
         result.navigation=layout.list;

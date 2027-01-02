@@ -25,7 +25,7 @@
 
 - (CGFloat)navigationWidth
 {
-    return NSWidth(LMAdaptiveColumns([self bounds], [self sidebarOptions], sidebarPrefs, YES).navigation);
+    return NSWidth(NSIntersectionRect([self bounds], sidebarFrame));
 }
 
 - (void)repositionRename
@@ -53,6 +53,11 @@
     [self repositionRename];
 }
 
+- (void)presentSidebar
+{
+    [self sidebarChanged:NO];
+}
+
 - (void)toggleSidebar:(id)sender
 {
     if (sender != locationsButton) [locationsButton acknowledgePress];
@@ -78,9 +83,9 @@
     }
     resizingSidebar = !finished;
     CGFloat available = NSWidth([self bounds]) - [self sidebarOptions].detailMin;
-    sidebarPrefs = LMResizePane(sidebarBeforeDrag, pane, sidebarStartWidth, delta,
-        LMLayoutNavigationMin, MIN(LMLayoutNavigationMax, available));
-    [self sidebarChanged:finished];
+    sidebarPrefs = LMTrackPane(self, self, @selector(presentSidebar), sidebarBeforeDrag, pane, sidebarStartWidth,
+        delta, LMLayoutNavigationMin, MIN(LMLayoutNavigationMax, available), finished);
+    [self sidebarChanged:finished && delta];
 }
 
 - (BOOL)compactBar
@@ -371,6 +376,11 @@
     BOOL sizeChanged = fabs(w - previousWidth) > 0.5;
     LMPalette p = LMPaletteCurrent();
 
+    // Retain the full navigation frame as it slides offscreen. Only the
+    // exposed part takes space from the file browser and its action bar.
+    LMColumnOptions options = [self sidebarOptions];
+    options.rtl = rtl;
+    sidebarFrame = LMAnimatedColumns(self, self, @selector(presentSidebar), bounds, options, sidebarPrefs, YES).navigation;
     [self layoutTabStripForWidth:w animated:!sizeChanged];
 
     FilesTab *tab = [self activeTab];
@@ -421,9 +431,9 @@
     pathContainer->hasError = pathEditError;
 
     BOOL places = LMSinglePage(bounds, [self sidebarOptions], YES);
-    BOOL shown = [self navigationWidth] > 0;
+    BOOL shown = !places && !sidebarPrefs.navigationHidden;
     CGFloat switchW = places ? 86 : LMSizeTarget;
-    [locationsButton setIcon:places ? LMIconFolder : LMIconList];
+    [locationsButton setIcon:places ? LMIconFolder : LMIconSidebarLeading];
     [locationsButton configure:places ? @"Places (Ctrl+B)" : shown ? @"Hide Sidebar (Ctrl+B)" : @"Show Sidebar (Ctrl+B)"
                          label:places ? @"Places" : @"" selected:shown palette:p];
     if (narrow) {

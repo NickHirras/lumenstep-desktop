@@ -7,10 +7,8 @@
 #import "../kit/LumenIcons.h"
 
 // LNWorkspace links the kit's implementation once for the whole app.
-@interface LMPaneDivider : NSView
-- (id)initWithOwner:(id)owner pane:(LMPane)pane;
-- (void)placeAt:(CGFloat)x inBounds:(NSRect)bounds rtl:(BOOL)rtl visible:(BOOL)visible;
-@end
+#define LM_PANE_DIVIDER_EXTERNAL
+#import "../kit/LumenPaneDivider.inc"
 
 @interface NSObject (LNReferenceActions)
 - (void)closeReference:(id)sender;
@@ -315,7 +313,8 @@
         startWidth = NSWidth([self frame]);
         maxWidth = MIN(LMLayoutListMax,NSWidth([[self superview] bounds])-ceil(LMLayoutDetailMin*scale));
     }
-    widths = LMResizePane(dragStart,pane,startWidth,delta,ceil(LMLayoutListMin*scale),maxWidth);
+    widths = LMTrackPane(self,self,@selector(arrange),dragStart,pane,startWidth,delta,
+                         ceil(LMLayoutListMin*scale),maxWidth,finished);
     if (finished) {
         resizing = NO;
         [[NSUserDefaults standardUserDefaults] setDouble:widths.listWidth forKey:@"ReferenceWidth"];
@@ -331,8 +330,8 @@
         .listMin=ceil(LMLayoutListMin*scale), .detailMin=ceil(LMLayoutDetailMin*scale),
         .listWidth=round(NSWidth(bounds)/3)};
     compact = LMSinglePage(bounds,options,YES);
-    LMLayout layout = LMAdaptiveColumns(bounds,options,widths,YES);
-    BOOL hidden = compact ? folded : widths.listHidden;
+    LMLayout layout = LMAnimatedColumns(self,self,@selector(arrange),bounds,options,widths,YES);
+    BOOL hidden = compact ? folded : NSIsEmptyRect(layout.list);
     BOOL split = !compact && !hidden;
     BOOL book = [reference pageCount]>0;
     CGFloat gap = LMSpace2, h = MAX(LMSizeTouchTarget,ceil(LMTypeLabelHeight*scale)+LMSpace2);
@@ -356,7 +355,11 @@
     [toggle setFrame:LMLogicalRect(area,NSMakeRect(gap,y,h,h),rtl)];
     [dismiss setFrame:LMLogicalRect(area,NSMakeRect(w-gap-h,y,h,h),rtl)];
     heading = NSMakeRect(2*gap+h,y,MAX(1,w-4*gap-2*h),h);
-    if (hidden && ![reference isHidden]) [reference cancelGesture];
+    if (hidden && ![reference isHidden]) {
+        [reference cancelGesture];
+        if ([[self window] firstResponder]==reference && writer && ![writer isHiddenOrHasHiddenAncestor])
+            [[self window] makeFirstResponder:writer];
+    }
     [reference setHidden:hidden];
     [fit setHidden:hidden];
     [place setHidden:hidden];
@@ -427,7 +430,7 @@
                                              floor(NSMidY(indicator)-size.height/2)),attrs);
     }
     [LMColorBorder() setFill];
-    if (compact || widths.listHidden)
+    if (compact || [reference isHidden])
         NSRectFill(NSMakeRect(0,NSHeight(bounds)-LMStrokeRule,NSWidth(bounds),LMStrokeRule));
     else NSRectFill(NSMakeRect(rtl ? 0 : NSWidth(bounds)-LMStrokeRule,0,LMStrokeRule,NSHeight(bounds)));
 }

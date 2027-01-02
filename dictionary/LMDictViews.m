@@ -600,6 +600,7 @@ static NSString *headword(id item) {
     LMColumnOptions options = {.hasList=YES,.page=page,.listWidth=LMLayoutListInitial*scale,
         .listMin=LMLayoutListMin*scale,.detailMin=LMLayoutDetailMin*scale,.rtl=rtl};
     LMLayout layout = LMSidebarColumns(surface,self,@selector(layout),work,options);
+    if (top) LMSidebarHeaderButtons(surface,@"Dictionary",nil,@"Word List");
     NSRect left = layout.list, right = layout.detail;
     compact = NSIsEmptyRect(left) || NSIsEmptyRect(right);
     LMDictSurface *root = (LMDictSurface *)surface;
