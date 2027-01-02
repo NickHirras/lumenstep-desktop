@@ -95,11 +95,13 @@ def _read(path):
         return ''
 
 
-def _free_ram():
-    for line in _read(Path('/proc/meminfo')).splitlines():
-        if line.startswith('MemAvailable:'):
-            return int(line.split()[1]) // 1024
-    return None
+def _free_ram(meminfo=Path('/proc/meminfo')):
+    """MiB a new program can have. Built-in graphics leave a stopped model's memory in a pool that the
+    kernel empties on demand, but does not count as available: 15 GB after Gemma 4 26B."""
+    sizes = {name: int(size) for name, size in re.findall(r'^(\w+):\s+(\d+) kB$', _read(meminfo), re.M)}
+    if 'MemAvailable' not in sizes:
+        return None
+    return (sizes['MemAvailable'] + sizes.get('GPUReclaim', 0)) // 1024
 
 
 def background_available():
@@ -147,6 +149,70 @@ def benchmarks(path, *, projector=None, window=Window()):
     devices = _devices(path)
     rows = policy.results(_profile(path, devices, projector, window), devices)
     return [policy.describe(d, rows[d.id]) for d in devices] if rows else []
+
+
+def speed(path, *, projector=None, window=Window(), main_memory=False):
+    """Tokens a second of the quickest processor that Optimize tested, or 0 before a test.
+
+    With main_memory, leave out graphics cards, where a small model is quick and a large one does not fit.
+    """
+    devices = _devices(path)
+    rows = policy.results(_profile(path, devices, projector, window), devices)
+    return _quickest(rows, devices, main_memory) if rows else _measured(_speed_name(path, main_memory))
+
+
+def _quickest(rows, devices, main_memory):
+    return max((rows[d.id].get('tokens_per_second', 0) for d in devices
+                if not main_memory or backends.main_memory(d)), default=0)
+
+
+def _speed_name(path, main_memory):
+    return f'{"main" if main_memory else "any"}:{path.name}'
+
+
+def memory_speed():
+    """The saved memory speed of this computer in GB/s, or 0 before a measurement."""
+    return _measured('memory')
+
+
+def graphics_memory():
+    """Bytes on the largest graphics card that says how much it has."""
+    return max(backends.graphics_memory(), _measured('nvidia') if backends.nvidia() else 0)
+
+
+def measure_hardware():
+    """Takes about a second. A busy computer copies slower, so a later run only ever raises the memory speed."""
+    _save_measured('memory', max(memory_speed(), local_metrics.memory_speed()))
+    if backends.nvidia():
+        # NVIDIA's driver has no file for this, so ask through the runtime.
+        listed = subprocess.run([_RUNTIME/backends.SERVER, '--list-devices'], capture_output=True, text=True,
+                                timeout=20, env={**os.environ, 'LD_LIBRARY_PATH': str(_RUNTIME)})
+        _save_measured('nvidia', _nvidia_memory(listed.stdout + listed.stderr))
+
+
+def _nvidia_memory(listed):
+    sizes = re.findall(r'^\s*Vulkan\d+: NVIDIA .*\((\d+) MiB,', listed, re.M)
+    return max(map(int, sizes), default=0) << 20
+
+
+def _measured(name):
+    try:
+        value = float(policy._private_text(_measurement(name), 32))
+        return value if 0 < value < 1e15 else 0
+    except ValueError:
+        return 0
+
+
+def _save_measured(name, value):
+    path = _measurement(name)
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    policy.save(path, f'{value:.1f}')
+
+
+def _measurement(name):
+    signature = ('measured-v1', name, os.uname().machine, _cpu(), os.sysconf('SC_PHYS_PAGES'))
+    cache = Path(os.environ.get('XDG_CACHE_HOME') or Path.home()/'.cache')
+    return cache/'lumenstep/inference'/sha256(repr(signature).encode()).hexdigest()
 
 
 def _command(path, directory, device, projector=None, context=CONTEXT):
@@ -776,6 +842,9 @@ def optimize(path, progress, cancelled, *, projector=None, window=Window()):
         try:
             profile.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
             policy.save(profile, json.dumps(rows, allow_nan=False))
+            # A new kernel or driver asks for a new comparison, but must not change what is recommended.
+            for main_memory in (False, True):
+                _save_measured(_speed_name(path, main_memory), _quickest(rows, devices, main_memory))
         except OSError:
             progress(1.0)
             return f'{choice.label} was fastest. Could not save the result.'

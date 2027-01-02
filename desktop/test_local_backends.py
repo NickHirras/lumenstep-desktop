@@ -65,6 +65,34 @@ class Backends(unittest.TestCase):
         self.model = self.root/'qwen3-4b.gguf'
         return runtime_dir, plugin, sys
 
+    def test_which_graphics_use_main_memory(self):
+        root = self.root / 'graphics'
+        dri, drm, pci = root / 'dri', root / 'drm', root / 'pci'
+        dri.mkdir(parents=True)
+        self.enterContext(patch.object(backends, '_DRI', dri))
+        self.enterContext(patch.object(backends, '_DRM', drm))
+        for number, address, files, shared in (
+                (128, '0000:03:00.0', dict(vendor='0x1002', mem_info_vram_total='4278190080', mem_info_vram_vendor='samsung'), False),
+                (129, '0000:e8:00.0', dict(vendor='0x1002', mem_info_vram_total='536870912'), True),
+                (130, '0000:00:02.0', dict(vendor='0x8086'), True),
+                (131, '0000:04:00.0', dict(vendor='0x8086'), False),
+                (132, '0000:01:00.0', dict(vendor='0x10de'), False),
+                (133, '406400000.gpu', {}, True)):
+            self.assertFalse(backends.nvidia() and number <= 132)
+            node = dri / f'renderD{number}'
+            node.touch()
+            (drm / node.name).mkdir(parents=True)
+            (pci / address).mkdir(parents=True)
+            (drm / node.name / 'device').symlink_to(pci / address)
+            for name, text in files.items():
+                (pci / address / name).write_text(text + '\n')
+            device = backends.Device(f'vulkan:{number}', 'GPU', root, (), node=node)
+            self.assertEqual(backends.main_memory(device), shared, address)
+        self.assertTrue(backends.nvidia())
+        self.assertEqual(backends.graphics_memory(), 4278190080)
+        self.assertTrue(backends.main_memory(backends.cpu(root)))
+        self.assertFalse(backends.main_memory(backends.Device('openvino:0', 'NPU', root, ())))
+
     def test_npu_sandbox_and_profile(self):
         base, plugin, _ = self.intel_fixture()
         device, = backends.intel_npu(base, self.model)

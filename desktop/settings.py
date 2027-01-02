@@ -2412,6 +2412,8 @@ class Settings:
         state = power.shown_power_state(self.live, upower=self.upower)
         models = local_models.snapshot()
         self._watch_packages(models)
+        if models.get('available'):
+            local_models.measure(lambda: GLib.idle_add(self._models_changed))
         about_data = dict(getattr(self, 'system_info', {}) or {})
         live_displays = self._about_displays()
         if about_data and live_displays and about_data.get('displays') != live_displays:

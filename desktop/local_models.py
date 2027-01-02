@@ -16,6 +16,7 @@ import re
 import shutil
 import socket
 import stat
+import subprocess
 import threading
 import time
 import urllib.request
@@ -106,6 +107,7 @@ _in_use = {}
 _verified = {}
 _trial = {}
 TRIAL_SECONDS = 60
+_TEST_ABOVE = 5_000_000_000  # bytes. A larger model is tested as soon as it is downloaded.
 
 
 def _root():
@@ -231,25 +233,80 @@ def _capacity():
 
 # The choice for a computer with at least this much memory and this many threads, best first.
 _RECOMMENDED = (('gemma4-26b', 28, 8), ('qwen3-4b', 10, 6), ('qwen3-1.7b', 6, 4), ('qwen3-0.6b', 0, 0))
+_LARGE = 'gemma4-26b'
+_PEER = 'qwen3-4b'  # reads about as much memory for each word as the large one, so it predicts its speed
+SLOW = 10  # tokens a second. Below this an answer is a wait.
+_PEER_SPEED = 20  # the large model ran at 0.65 to 1.0 times the speed of its peer
+# GB/s from local_metrics.memory_speed(). An M1 Pro copies at 105 and answers at 25 tokens a second
+# on the processor alone. A Ryzen 6950H copies at 45 and answers at 9.5.
+_FAST_MEMORY = 80
+_measuring = False
+
+
+def _speed(key, **options):
+    """Tokens a second measured by Optimize on this computer, or 0."""
+    if 'LUMEN_PERSONAL' not in os.environ or key not in CATALOG or not _installed(key):
+        return 0
+    return local_runtime.speed(_file(key), **_runtime_options(key), **options)
+
+
+def _large_enough(ram, threads):
+    _, gib, cores = _RECOMMENDED[0]
+    return ram >= gib << 30 and threads >= cores
+
+
+def _expect_quick_large():
+    """Whether something shows that the large model will be quick here. Without it, do not recommend 15 GB."""
+    spec = CATALOG[_LARGE]
+    return (_speed(_PEER, main_memory=True) >= _PEER_SPEED or local_runtime.memory_speed() >= _FAST_MEMORY
+            or local_runtime.graphics_memory() >= spec.size + (_window(_LARGE).spare_mib << 20))
 
 
 def _suitable():
     # Stable across power changes and load spikes so the default never drifts.
     ram, threads = _capacity()
-    return [key for key, gib, cores in _RECOMMENDED if ram >= gib << 30 and threads >= cores]
+    keys = []
+    for key, gib, cores in _RECOMMENDED:
+        if ram < gib << 30 or threads < cores:
+            continue
+        measured = _speed(key)
+        if not (measured >= SLOW if measured else key != _LARGE or key in CATALOG and _expect_quick_large()):
+            continue
+        keys.append(key)
+    return keys or [_RECOMMENDED[-1][0]]
 
 
 def _recommendation():
     return _suitable()[0]
 
 
-def _guidance(spec, preferred, ram, threads, spare_mib=local_runtime.SPARE_MIB):
+def measure(changed=lambda: None):
+    """Learn once what this computer's memory and graphics card can do, off the main loop. Only the large model asks."""
+    global _measuring
+    if (_measuring or 'LUMEN_PERSONAL' not in os.environ or not _large_enough(*_capacity())
+            or _expect_quick_large()):
+        return
+    _measuring = True  # once a session, so a computer that was busy gets another chance later
+
+    def run():
+        try:
+            local_runtime.measure_hardware()
+        except (OSError, MemoryError, subprocess.SubprocessError):
+            return
+        changed()
+
+    threading.Thread(target=run, daemon=True).start()
+
+
+def _guidance(spec, preferred, ram, threads, spare_mib=local_runtime.SPARE_MIB, speed=0):
     # Match the launch guard: weights plus room for context and the runtime.
     size = spec.total_size
     need = size + (spare_mib << 20)
     memory = f'Allow about {need / 1e9:.1f} GB of memory.'
     if ram < need + (1 << 30):
         fit, detail = 'Demanding', 'Little room for other apps. It may fail to load.'
+    elif 0 < speed < SLOW:
+        fit, detail = 'Demanding', f'Slow here, at {speed:.0f} tokens a second. A smaller model will reply sooner.'
     elif size > 2_000_000_000 and (threads < 4 or ram < 6 << 30):
         fit, detail = 'Demanding', 'A smaller model may respond faster on this computer.'
     elif preferred:
@@ -258,7 +315,11 @@ def _guidance(spec, preferred, ram, threads, spare_mib=local_runtime.SPARE_MIB):
                   else 'A lighter choice for this computer’s memory and processor.')
     elif spec.projector:
         fit, detail = 'Compatible', 'Works with text and images.'
-        if size > 5_000_000_000:
+        if spec is CATALOG.get(_LARGE) and not speed:
+            detail += ' Replies may be slow on this computer.'
+            if 'LUMEN_PERSONAL' in os.environ and _PEER in CATALOG and _installed(_PEER) and not _speed(_PEER):
+                detail += f' Optimize {CATALOG[_PEER].name} to find out.'
+        elif size > 5_000_000_000 and not speed:
             detail += ' Expect slower replies than with 4B models.'
     elif size < 1_000_000_000:
         fit, detail = 'Compatible', 'Small download. Expect quicker replies than with 4B models.'
@@ -346,7 +407,7 @@ def snapshot():
             benchmarks = local_runtime.benchmarks(_file(key), **_runtime_options(key))
         detail = spec.source.partition('/')[0] + (' · Gemma terms' if spec.terms else ' · Apache 2.0')
         models.append(dict(id=key, name=spec.name, terms=spec.terms,
-                           **_guidance(spec, key == recommended, *capacity, _window(key).spare_mib),
+                           **_guidance(spec, key == recommended, *capacity, _window(key).spare_mib, _speed(key)),
                            benchmarks=benchmarks, detail=detail,
                            size=f'{spec.total_size / 1e9:.2f} GB', installed=installed, partial=partial))
     models.sort(key=lambda row: not row['recommended'])
@@ -564,11 +625,33 @@ def _optimize(key, stopped, changed):
         _status = summary
 
 
+def _test_download(key, stopped, changed):
+    """Find the best processor for a model that just arrived. The download stands whatever happens."""
+    global _progress, _status
+    with _lock:
+        ready = _status
+        _progress, _status = 0.0, f'Testing {_title(key)} on this computer…'
+    changed()
+    try:
+        _optimize(key, stopped, changed)
+        result = _status
+    except _Paused:
+        result = 'The speed test was stopped.'
+    except (ValueError, RuntimeError, OSError):
+        result = 'The speed test did not finish' + ('.' if stopped.is_set() else '. Choose Optimize to try again.')
+    with _lock:
+        _status = f'{ready} {result}'
+
+
 def _job(command, key, stopped, changed):
     global _status, _active
     try:
         if command == 'install':
             _download(key, stopped, changed)
+            # For a large model the right processor matters most and is hardest to guess: a small graphics
+            # card can be half as fast as the graphics built into the processor.
+            if not _companion(key) and CATALOG[key].total_size > _TEST_ABOVE:
+                _test_download(key, stopped, changed)
         elif command == 'optimize':
             _optimize(key, stopped, changed)
         else:

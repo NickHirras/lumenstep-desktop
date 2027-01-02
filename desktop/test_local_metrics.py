@@ -11,6 +11,11 @@ testenv.isolate()
 import local_metrics as metrics
 
 
+class MemorySpeed(unittest.TestCase):
+    def test_measures_a_plausible_rate(self):
+        self.assertTrue(.1 < metrics.memory_speed(threads=2, size=1 << 22, seconds=.02, rounds=2) < 10_000)
+
+
 class LocalMetricsTests(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))

@@ -316,6 +316,21 @@ class CatalogTest(unittest.TestCase):
         self.assertFalse(self.path.exists())
         self.assertTrue(self.run_job()['models'][0]['installed'])
 
+    def test_a_large_download_is_tested_and_kept_whatever_happens(self):
+        with patch.object(models, '_TEST_ABOVE', 0), patch.object(local_runtime, 'optimize') as optimize:
+            for outcome, words in ((['Quickest short exchange: CPU.'], 'Quickest short exchange: CPU.'),
+                                   (RuntimeError('no'), 'Choose Optimize to try again.'),
+                                   (models._Paused(), 'The speed test was stopped.')):
+                optimize.side_effect = outcome
+                state = self.run_job()
+                self.assertIn(words, state['status'])
+                self.assertTrue(state['models'][0]['installed'])
+                models.action('remove', KEY)
+            self.assertEqual(optimize.call_count, 3)
+        with patch.object(local_runtime, 'optimize') as optimize:
+            self.run_job()
+            optimize.assert_not_called()
+
     def test_optimize_has_same_cancellation_scope(self):
         with patch.object(local_runtime, 'benchmarks', return_value=[]) as benchmarks:
             self.run_job()
@@ -515,6 +530,7 @@ class Recommendations(unittest.TestCase):
 
     def test_default_falls_back_to_the_best_download(self):
         with patch.object(models, '_capacity', return_value=(31 << 30, 10)), \
+                patch.object(models, '_expect_quick_large', return_value=True), \
                 patch.object(models, '_fingerprint', return_value=None):
             for installed, best in (({'qwen3-0.6b', 'qwen3-4b'}, 'qwen3-4b'), ({'gemma3-1b'}, 'gemma3-1b'),
                                     ({'qwen3-4b', 'gemma4-26b'}, 'gemma4-26b'), (set(), '')):
@@ -526,7 +542,8 @@ class Recommendations(unittest.TestCase):
                                                                 XDG_DATA_HOME=home):
             for memory, cores, best in [(4, 2, 'qwen3-0.6b'), (8, 4, 'qwen3-1.7b'), (16, 8, 'qwen3-4b'),
                                          (31, 6, 'qwen3-4b'), (31, 10, 'gemma4-26b')]:
-                with patch.object(models, '_capacity', return_value=(memory << 30, cores)):
+                with patch.object(models, '_capacity', return_value=(memory << 30, cores)), \
+                        patch.object(local_runtime, 'memory_speed', return_value=105):
                     rows = models.snapshot()['models']
                     self.assertEqual([m['id'] for m in rows if m['fit'] == 'Recommended'], [best])
                     self.assertTrue(all('GB' in m['guidance'] and m['size'] and not m['benchmarks'] for m in rows))
@@ -534,6 +551,47 @@ class Recommendations(unittest.TestCase):
                         self.assertTrue(all(m['fit'] == 'Demanding' for m in rows if m['id'].endswith('-4b')))
             with patch.object(models, '_capacity', return_value=(2 << 30, 2)):
                 self.assertTrue(all(m['fit'] == 'Demanding' for m in models.snapshot()['models']))
+
+    def test_large_model_needs_a_sign_that_it_will_be_quick(self):
+        # GB/s of memory, graphics memory, speed of the 4B in main memory, speed of the 26B itself
+        for memory, card, peer, large, best in (
+                (0, 0, 0, 0, 'qwen3-4b'),               # nothing is known yet
+                (105, 0, 0, 0, 'gemma4-26b'),           # Apple M1 Pro
+                (45, 4278190080, 0, 0, 'qwen3-4b'),     # Ryzen 6950H with a 4 GB card
+                (45, 4278190080, 29.7, 0, 'gemma4-26b'),  # the same after Optimize, on its built-in graphics
+                (45, 4278190080, 14.4, 0, 'qwen3-4b'),  # the same without built-in graphics
+                (45, 17163091968, 0, 0, 'gemma4-26b'),  # a 16 GB card
+                (45, 8 << 30, 0, 0, 'qwen3-4b'),
+                (105, 17163091968, 29.7, 6, 'qwen3-4b'),  # a result outranks every sign
+                (45, 0, 14.4, 13.4, 'gemma4-26b')):
+            with self.subTest(memory=memory, card=card, peer=peer, large=large), \
+                    patch.object(models, '_capacity', return_value=(31 << 30, 16)), \
+                    patch.object(local_runtime, 'memory_speed', return_value=memory), \
+                    patch.object(local_runtime, 'graphics_memory', return_value=card), \
+                    patch.object(models, '_speed', side_effect=lambda key, **_: {'qwen3-4b': peer, 'gemma4-26b': large}.get(key, 0)):
+                self.assertEqual(models._recommendation(), best)
+                row = next(row for row in models.snapshot()['models'] if row['id'] == 'gemma4-26b')
+                self.assertEqual(row['recommended'], best == 'gemma4-26b')
+                if large == 6:
+                    self.assertEqual(row['fit'], 'Demanding')
+                    self.assertIn('Slow here, at 6 tokens a second.', row['guidance'])
+                elif best != 'gemma4-26b':
+                    self.assertEqual(row['fit'], 'Compatible')
+                    self.assertIn('Replies may be slow on this computer.', row['guidance'])
+
+    def test_hardware_is_measured_once_and_only_for_a_large_model(self):
+        finished = threading.Event()
+        with patch.dict(os.environ, LUMEN_PERSONAL='1'), patch.object(models, '_measuring', False), \
+                patch.object(models, '_expect_quick_large', return_value=False), \
+                patch.object(local_runtime, 'measure_hardware') as measure, \
+                patch.object(models, '_capacity', return_value=(15 << 30, 16)) as capacity:
+            models.measure(finished.set)
+            measure.assert_not_called()
+            capacity.return_value = (31 << 30, 16)
+            models.measure(finished.set)
+            self.assertTrue(finished.wait(3))
+            models.measure(finished.set)
+            measure.assert_called_once_with()
 
 
 if __name__ == '__main__':

@@ -105,6 +105,32 @@ def cpu(runtime):
     return Device('cpu', 'CPU', runtime, ('--device', 'none', '--gpu-layers', '0'))
 
 
+def main_memory(device):
+    """Whether a processor works from the computer's main memory, not from a graphics card's own."""
+    if device.backend == 'cpu':
+        return True
+    if device.backend != 'vulkan' or device.node is None:
+        return False
+    sys = _DRM / device.node.name / 'device'
+    vendor = _read(sys / 'vendor')
+    if vendor == '0x1002':
+        # amdgpu names the maker of a card's memory chips. Built-in graphics have none.
+        return not (sys / 'mem_info_vram_vendor').exists()
+    if vendor == '0x8086':
+        return sys.resolve().name.startswith('0000:00:')
+    return not vendor  # graphics in a system on a chip are not on PCI
+
+
+def nvidia():
+    return any(_read(_DRM / node.name / 'device/vendor') == '0x10de' for node in _DRI.glob('renderD[0-9]*'))
+
+
+def graphics_memory():
+    """Bytes on the largest AMD card. Built-in graphics report only the small part set aside for them."""
+    sizes = (_read(_DRM / node.name / 'device/mem_info_vram_total') for node in _DRI.glob('renderD[0-9]*'))
+    return max((int(size) for size in sizes if size.isdecimal()), default=0)
+
+
 def vulkan(runtime, model_path):
     """Try devices reporting more dedicated memory first, one render node per sandbox."""
     nodes = []

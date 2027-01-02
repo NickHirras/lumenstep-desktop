@@ -131,6 +131,15 @@ HTTPServer(('127.0.0.1', 52625), Handler).serve_forever()
 
 
 @unittest.skipUnless(os.access('/usr/bin/bwrap', os.X_OK), 'Requires Bubblewrap')
+class FreeMemory(unittest.TestCase):
+    def test_memory_that_graphics_give_back_counts_as_free(self):
+        meminfo = Path(self.enterContext(tempfile.TemporaryDirectory()))/'meminfo'
+        for text, expected in (('MemTotal: 32098000 kB\nMemAvailable:   13265920 kB\nGPUActive: 0 kB\nGPUReclaim:    15735808 kB\n', 28322),
+                               ('MemAvailable:   2048 kB\nHugePages_Total:       0\n', 2), ('MemTotal: 1 kB\n', None)):
+            meminfo.write_text(text)
+            self.assertEqual(runtime._free_ram(meminfo), expected)
+
+
 class Worker(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -317,6 +326,40 @@ class Worker(unittest.TestCase):
         self.assertEqual(sample['requests'], 2)
         self.assertEqual(sample['last_used'], 0)
         self.assertNotIn('tokens_per_second', sample)
+
+    def test_measurements_outlive_a_kernel_update(self):
+        devices = runtime._devices(self.path)
+        self.assertEqual((runtime.speed(self.path), runtime.memory_speed()), (0, 0))
+        row = dict.fromkeys(('startup', 'cold_first', 'cold_total', 'warm_first', 'warm_total'), 1)
+        with patch.object(runtime, '_trial', return_value={**row, 'tokens_per_second': 29.7}):
+            runtime.optimize(self.path, lambda _: None, lambda: False)
+        self.assertEqual(runtime.speed(self.path), 29.7)
+        with patch.object(runtime, '_profile', return_value=self.root/'another-kernel'):
+            self.assertFalse(runtime.benchmarks(self.path))
+            self.assertEqual(runtime.speed(self.path), 29.7)
+            self.assertEqual(runtime.speed(self.path, main_memory=True),
+                             29.7 if any(backends.main_memory(d) for d in devices) else 0)
+            with patch.object(backends, 'main_memory', return_value=False):
+                with patch.object(runtime, '_trial', return_value={**row, 'tokens_per_second': 40}):
+                    runtime.optimize(self.path, lambda _: None, lambda: False)
+                self.assertEqual(runtime.speed(self.path), 40)
+                self.assertEqual(runtime.speed(self.path, main_memory=True), 0)
+
+    def test_hardware_measurement_only_ever_rises(self):
+        with patch.object(backends, 'nvidia', return_value=False), \
+                patch.object(runtime.local_metrics, 'memory_speed', side_effect=(44.9, 21, 60)):
+            for expected in (44.9, 44.9, 60):
+                runtime.measure_hardware()
+                self.assertEqual(runtime.memory_speed(), expected)
+
+    def test_reads_the_memory_of_nvidia_cards_only(self):
+        listed = """Available devices:
+  Vulkan0: AMD Radeon Graphics (RADV REMBRANDT) (16185 MiB, 15000 MiB free)
+  Vulkan1: NVIDIA GeForce RTX 3090 (24576 MiB, 23800 MiB free)
+  Vulkan2: NVIDIA T400 (2048 MiB, 2000 MiB free)
+"""
+        self.assertEqual(runtime._nvidia_memory(listed), 24576 << 20)
+        self.assertEqual(runtime._nvidia_memory('Available devices:\n'), 0)
 
     def test_calibration_reports_unwritable_cache_and_generation_still_works(self):
         cache = self.root/'cache'

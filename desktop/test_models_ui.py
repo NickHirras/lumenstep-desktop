@@ -30,7 +30,7 @@ SAMPLES = [
 
 
 def push(d, installed=False, paused=False, connected=False, multiple=False, ryzen=None, extra=None,
-         installed_id=QWEN, samples=SAMPLES, large=False, **kw):
+         installed_id=QWEN, samples=SAMPLES, large=False, recommend=True, speed=0, **kw):
     models = [dict(id=key, name=name, detail='ggml-org · Gemma terms' if key.startswith('gemma') else 'Qwen · Apache 2.0',
                    size=size, installed=(installed and key == installed_id) or (multiple and key == GEMMA), partial=paused and key == QWEN,
                    **local_models._guidance(local_models.CATALOG[key], key == installed_id, 16 << 30, 8),
@@ -45,13 +45,14 @@ def push(d, installed=False, paused=False, connected=False, multiple=False, ryze
         vision = local_models.CATALOG[key]
         row = dict(id=key, name=vision.name, detail='ggml-org · Apache 2.0',
                    size=f'{vision.total_size / 1e9:.2f} GB', installed=False, terms='',
-                   **local_models._guidance(vision, key == 'gemma4-26b', (31 if large else 16) << 30, 8))
-        if key == 'gemma4-26b':
+                   **local_models._guidance(vision, key == 'gemma4-26b' and recommend,
+                                             (31 if large else 16) << 30, 8, speed=speed if key == 'gemma4-26b' else 0))
+        if row['recommended']:
             models.insert(0, row)
         else:
             models.append(row)
     if large:  # as on a computer with 32 GB
-        models[1].update(local_models._guidance(local_models.CATALOG[QWEN], False, 31 << 30, 8))
+        next(row for row in models if row['id'] == QWEN).update(local_models._guidance(local_models.CATALOG[QWEN], not recommend, 31 << 30, 8))
     if ryzen is not None:
         models.append(dict(id=RYZEN, name='Ryzen AI · ' + NAME, installed=ryzen, companion=True,
                            size='3.30 GB', detail='FastFlowLM · Apache 2.0'))
@@ -98,6 +99,10 @@ def check(d):
         click(d, 'On-Device Models')
     assert click(d, 'Download Qwen 3 · 0.6B') == [['assistant.model', ['install', 'qwen3-0.6b']]]
     assert click(d, 'Download SmolVLM · 500M (vision)') == [['assistant.model', ['install', 'smolvlm-500m']]]
+    # A computer whose memory is too slow to promise a quick reply, and one where Optimize found it slow.
+    for name, speed in (('may-be-slow', 0), ('slow', 6)):
+        push(d, performance='performance', large=True, recommend=False, speed=speed)
+        d.shot(name)
     push(d, performance='performance', large=True)
     for _ in range(2):
         click(d, 'On-Device Models')

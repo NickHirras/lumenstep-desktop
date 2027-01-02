@@ -15,7 +15,7 @@ In a personal LumenStep session, open **System Settings → Actions & AI → On-
 | [Gemma 4 · 26B A4B](https://huggingface.co/ggml-org/gemma-4-26B-A4B-it-GGUF) | 15.4 GB including the image projector | Apache 2.0 |
 | [SmolVLM · 500M (vision)](https://huggingface.co/ggml-org/SmolVLM-500M-Instruct-GGUF) | 0.55 GB including the image projector | Apache 2.0 |
 
-A smaller model downloads faster and uses less memory. A larger one usually gives better answers. **Gemma 4 · 26B A4B** is for computers with 32 GB of memory. It reads only about 4B of its weights for each word, so it answers about as fast as a 4B model. **Gemma 4 · 12B** fits in 16 GB and answers more slowly. Settings shows progress and can resume an interrupted transfer. Closing Settings leaves the job in Live Activities.
+A smaller model downloads faster and uses less memory. A larger one usually gives better answers. **Gemma 4 · 26B A4B** is for computers with 32 GB of memory. It reads only about 4B of its weights for each word, so where memory is fast it answers nearly as quickly as a 4B model. Settings [recommends it](#when-the-26b-is-recommended) only on a computer that shows it can keep up. **Gemma 4 · 12B** fits in 16 GB and answers more slowly. Settings shows progress and can resume an interrupted transfer. Closing Settings leaves the job in Live Activities.
 
 Press **Super+A**, open a new conversation, choose **On This Device** and check the model beside it. Try “Write a two-sentence invitation to a picnic.” After the download, these requests work offline. To use this provider for new conversations and writing tools, change **Default Assistant** in Settings. When several models are installed, **Default Local Model** picks one for new work. Older conversations keep their model.
 
@@ -125,7 +125,25 @@ If no model is installed, the card offers **Set Up On-Device Models…** and **A
 
 ## Choosing a model and processor
 
-Before downloading, compare the disk size with the separate memory estimate. The estimate allows the size of the weights plus about 1 GiB for the runtime and context, and more for a [longer context](#long-documents-and-transcripts), as in the startup check. Actual residency depends on the processor and the request. **Recommended** is a starting point based on installed memory and available CPU threads. **Compatible** leaves room for a choice of model family or size. **Demanding** warns when memory headroom is small or the larger models may respond slowly. These are estimates. For a speed measurement on this computer, download a model and run **Optimize**.
+Before downloading, compare the disk size with the separate memory estimate. The estimate allows the size of the weights plus about 1 GiB for the runtime and context, and more for a [longer context](#long-documents-and-transcripts), as in the startup check. Actual residency depends on the processor and the request. **Recommended** is a starting point based on installed memory, available CPU threads and, for the largest model, [speed](#when-the-26b-is-recommended). **Compatible** leaves room for a choice of model family or size. **Demanding** warns when memory headroom is small or the larger models may respond slowly, and when **Optimize** measured fewer than 10 tokens a second. Apart from that measurement, these are estimates. For a speed measurement on this computer, download a model and run **Optimize**.
+
+### When the 26B is recommended
+
+Two computers with 32 GB can differ a great deal. Gemma 4 · 26B A4B needs 28 GB of installed memory, eight threads and one sign that it will be quick:
+
+- **Optimize** measured at least 10 tokens a second with it. This result outranks the others: below 10, Settings recommends a smaller model.
+- Main memory copies at 80 GB/s or more, as in an Apple M1 Pro (105). Settings measures this once in the background, in about half a second, and only on a computer with enough memory for the model.
+- A graphics card has room for the whole model, which a 16 GB card does. AMD and NVIDIA cards are read. Intel cards are left to **Optimize**.
+- **Optimize** measured at least 20 tokens a second with Qwen 3 · 4B on the CPU or on graphics that share main memory. A graphics card does not count here, because the 4B can fit on a card that the 26B does not.
+
+Without a sign, Qwen 3 · 4B is recommended. The 26B stays available and says that replies may be slow. Generation speeds measured with it, in tokens a second:
+
+| Computer | Built-in graphics | 4 GB graphics card | CPU |
+| --- | --- | --- | --- |
+| MacBook Pro, M1 Pro, 32 GB | 20 | None | 22–25 |
+| ThinkPad Z16, Ryzen 9 PRO 6950H, Radeon RX 6500M, 32 GB | 27 | 13 | 9.5 |
+
+A model larger than 5 GB is tested as soon as it is downloaded, because the first guess can be wrong: on the ThinkPad the built-in graphics are twice as fast as the card. **Stop** ends the test and keeps the download.
 
 **Local Model Performance** applies to the next managed request, including Assistant, writing tools, console plans and widget creation. You can undo it in Settings. The preference survives signing out and removing models. It leaves connected services and manually configured console runtimes alone.
 
@@ -153,7 +171,7 @@ The test starts each processor separately and asks it to count twice, without us
 
 Package energy covers startup and both requests when Linux exposes readable, comparable CPU package counters. It includes other work, can miss discrete graphics and cannot establish whole-computer efficiency. Missing, restricted or ambiguous readings are unavailable. The desktop never asks for extra access or changes permissions to obtain them.
 
-Only processor IDs and numerical results are saved under `$XDG_CACHE_HOME/lumenstep/inference` (normally `~/.cache/lumenstep/inference`). A changed model, processor inventory, driver fingerprint, kernel, CPU allocation or runtime can invalidate the comparison. Run **Optimize** again after an upgrade. A canceled test leaves the previous completed comparison intact. Old single-processor results are ignored. Experimental processors are eligible only after winning the current model’s comparison.
+Only processor IDs, numerical results and the measured memory speed are saved under `$XDG_CACHE_HOME/lumenstep/inference` (normally `~/.cache/lumenstep/inference`). A changed model, processor inventory, driver fingerprint, kernel, CPU allocation or runtime can invalidate the comparison. Run **Optimize** again after an upgrade. The speed it found still counts toward the recommendation until then. A canceled test leaves the previous completed comparison intact. Old single-processor results are ignored. Experimental processors are eligible only after winning the current model’s comparison.
 
 ## Intel NPU (experimental)
 

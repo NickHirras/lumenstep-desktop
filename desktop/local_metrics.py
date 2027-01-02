@@ -1,10 +1,12 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Read optional Linux resource samples on demand, without opening hardware nodes."""
 
+import ctypes
 from dataclasses import dataclass, field
 import os
 from pathlib import Path
 import re
+import threading
 import time
 
 _PROC = Path('/proc')
@@ -15,6 +17,34 @@ _PAGE_SIZE = os.sysconf('SC_PAGE_SIZE')
 # Conservative guard against a full, invisible wrap in a two-point sample.
 # Even a 10 kW CPU package must be unable to traverse the range in the interval.
 _MAX_PACKAGE_WATTS = 10_000
+
+
+def memory_speed(threads=4, size=64 * _MIB, seconds=.15, rounds=3):
+    """Copy blocks too large for the processor's caches and return the best rate in GB/s, read plus written.
+
+    Takes about half a second. ctypes releases the interpreter lock while it copies.
+    """
+    blocks = [(ctypes.create_string_buffer(size), ctypes.create_string_buffer(size)) for _ in range(threads)]
+    for block in blocks:
+        for half in block:
+            ctypes.memset(half, 1, size)  # until written, every page is the same zero page
+    best = 0.0
+    for _ in range(rounds):
+        copies, begin = [0] * threads, time.perf_counter()
+
+        def copy(index):
+            source, target = blocks[index]
+            while time.perf_counter() - begin < seconds:
+                ctypes.memmove(target, source, size)
+                copies[index] += 1
+
+        workers = [threading.Thread(target=copy, args=(index,)) for index in range(threads)]
+        for worker in workers:
+            worker.start()
+        for worker in workers:
+            worker.join()
+        best = max(best, 2 * sum(copies) * size / (time.perf_counter() - begin) / 1e9)
+    return best
 
 
 def _uint(value):
