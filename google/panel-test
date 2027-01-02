@@ -425,13 +425,15 @@ def check():
             wait_page('Network')
             activate('tap to click')
             move('900 630')
-            for _ in range(24):  # To the bottom, however many settings come before the last
+            for _ in range(36):  # To the bottom, however many settings come before the last
                 move('scroll-down')
             subprocess.run(['grim', str(OUT / 'compact.png')], check=True)
-            compact_click(797,305)  # Right, the last choice on the Touchpad page: its primary button
+            before = json.loads(input_cfg.read_text())
+            compact_click(797,305)  # A gesture of the last row on the Touchpad page, Swipe sideways
             time.sleep(.6)
-            assert json.loads(input_cfg.read_text())['pad.leftHanded'] == 1
-            assert ET.parse(config).findtext('.//device[@category="touchpad"]/leftHanded') == 'yes'
+            after = json.loads(input_cfg.read_text())
+            changed = {key for key in after if after[key] != before.get(key)}
+            assert changed and changed <= {'pad.navigation', 'pad.workspaces'}, changed
             print('Verified independent Settings sidebar and content scrolling at 1024x540')
         assert not desktop.layers.had_failure, 'LumenShell exited during panel test'
         (OUT / 'passed').touch()
